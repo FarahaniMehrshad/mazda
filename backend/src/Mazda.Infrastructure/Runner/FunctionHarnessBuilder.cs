@@ -408,7 +408,7 @@ internal static class FunctionHarnessBuilder
       out.networkTotal = __mzNet.length;
       out.console = __mzFx.console;
       out.pageErrors = __mzFx.pageErrors;
-      out.inflight = Array.from(__mz_inflight).slice(0, 20).map((r: any) => { try { return r.method() + ' ' + String(r.url()).slice(0, 300); } catch { return '?'; } });
+      out.inflight = Array.from(__mz_inflight.keys()).slice(0, 20).map((r: any) => { try { return r.method() + ' ' + String(r.url()).slice(0, 300); } catch { return '?'; } });
       const b64 = shot ? (shot as any).toString('base64') : null;
       out.screenshotJpegBase64 = b64 && b64.length <= 900000 ? b64 : null;
       const dir = process.env.MZ_FORENSICS_DIR;
@@ -424,37 +424,68 @@ internal static class FunctionHarnessBuilder
     /// <summary>
     /// <c>__mzSettle(page)</c>: wait until no XHR / fetch has been in flight
     /// for 300 ms and the DOM has been quiet for 300 ms, at most 5 s in
-    /// total. A pause, not a check — it resolves either way. Long-polling or
-    /// stuck requests only cost the cap.
+    /// total. A pause, not a check: it resolves either way, with null when the
+    /// page settled, else why it did not (the requests still open, or the
+    /// element that kept changing). A request open for over 10 s (long
+    /// polling, a stream, an answer that never came) does not count, and a
+    /// navigation forgets the requests of the page it replaced: one stuck
+    /// request would otherwise make every later settle wait the whole cap.
     /// </summary>
-    private static void AppendSettleHelper(StringBuilder sb)
+    internal static void AppendSettleHelper(StringBuilder sb)
     {
-        sb.AppendLine("  const __mz_inflight = new Set<any>();");
-        sb.AppendLine("  page.on('request', (r: any) => { if (['xhr', 'fetch'].includes(r.resourceType())) __mz_inflight.add(r); });");
-        sb.AppendLine("  page.on('requestfinished', (r: any) => __mz_inflight.delete(r));");
-        sb.AppendLine("  page.on('requestfailed', (r: any) => __mz_inflight.delete(r));");
-        sb.AppendLine("  // A response is an answer: a body the page never reads never \"finishes\".");
-        sb.AppendLine("  page.on('response', (res: any) => { try { __mz_inflight.delete(res.request()); } catch {} });");
-        sb.AppendLine("  const __mzSettle = (p: Page, maxMs = 5000) => test.step('mz: settle', async () => {");
-        sb.AppendLine("    const end = Date.now() + maxMs;");
-        sb.AppendLine("    let quietSince = Date.now();");
-        sb.AppendLine("    while (Date.now() < end) {");
-        sb.AppendLine("      if (__mz_inflight.size > 0) quietSince = Date.now();");
-        sb.AppendLine("      else if (Date.now() - quietSince >= 300) break;");
-        sb.AppendLine("      await new Promise((r) => setTimeout(r, 50));");
-        sb.AppendLine("    }");
-        sb.AppendLine("    const left = Math.max(0, end - Date.now());");
-        sb.AppendLine("    if (left === 0) return;");
-        sb.AppendLine("    await p.evaluate((ms: number) => new Promise<void>((resolve) => {");
-        sb.AppendLine("      let quiet: any = null;");
-        sb.AppendLine("      const done = () => { obs.disconnect(); clearTimeout(quiet); clearTimeout(cap); resolve(); };");
-        sb.AppendLine("      const obs = new MutationObserver(() => { clearTimeout(quiet); quiet = setTimeout(done, 300); });");
-        sb.AppendLine("      obs.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });");
-        sb.AppendLine("      quiet = setTimeout(done, 300);");
-        sb.AppendLine("      const cap = setTimeout(done, ms);");
-        sb.AppendLine("    }), left).catch(() => {});");
-        sb.AppendLine("  });");
-        sb.AppendLine();
+        sb.Append("""
+          const __mz_inflight = new Map<any, number>();   // request -> when it started
+          const __mz_staleMs = 10_000;
+          page.on('request', (r: any) => { if (['xhr', 'fetch'].includes(r.resourceType())) __mz_inflight.set(r, Date.now()); });
+          page.on('requestfinished', (r: any) => __mz_inflight.delete(r));
+          page.on('requestfailed', (r: any) => __mz_inflight.delete(r));
+          // A response is an answer: a body the page never reads never "finishes".
+          page.on('response', (res: any) => { try { __mz_inflight.delete(res.request()); } catch {} });
+          // A new document: the old one's requests are gone, whether or not an event said so.
+          page.on('framenavigated', (f: any) => {
+            if (f !== page.mainFrame()) return;
+            const now = Date.now();
+            for (const [r, t] of Array.from(__mz_inflight)) if (t < now - 50) __mz_inflight.delete(r);
+          });
+          const __mz_open = () => {
+            const now = Date.now();
+            return Array.from(__mz_inflight).filter(([, t]) => now - t < __mz_staleMs).map(([r]) => r);
+          };
+          const __mzSettle = (p: Page, maxMs = 5000) => test.step('mz: settle', async (): Promise<string | null> => {
+            const end = Date.now() + maxMs;
+            let quietSince = Date.now();
+            while (Date.now() < end) {
+              if (__mz_open().length > 0) quietSince = Date.now();
+              else if (Date.now() - quietSince >= 300) break;
+              await new Promise((r) => setTimeout(r, 50));
+            }
+            const left = Math.max(0, end - Date.now());
+            if (left === 0) {
+              const open = __mz_open().slice(0, 3).map((r: any) => { try { return r.method() + ' ' + String(r.url()).split('?')[0].slice(0, 120); } catch { return '?'; } });
+              return 'requests still open: ' + open.join(', ');
+            }
+            return await p.evaluate((ms: number) => new Promise<string | null>((resolve) => {
+              let quiet: any = null, last = '', count = 0;
+              const name = (n: any) => {
+                const e = n && (n.nodeType === 1 ? n : n.parentElement);
+                if (!e) return '?';
+                const c = typeof e.className === 'string' ? e.className.trim().split(/ +/).slice(0, 2).join('.') : '';
+                return e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + (c ? '.' + c : '');
+              };
+              const done = (why: string | null) => { obs.disconnect(); clearTimeout(quiet); clearTimeout(cap); resolve(why); };
+              const obs = new MutationObserver((ms) => {
+                count += ms.length;
+                const m = ms[ms.length - 1];
+                last = m.type + (m.attributeName ? ' [' + m.attributeName + ']' : '') + ' on ' + name(m.target);
+                clearTimeout(quiet); quiet = setTimeout(() => done(null), 300);
+              });
+              obs.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+              quiet = setTimeout(() => done(null), 300);
+              const cap = setTimeout(() => done('page kept changing (' + count + ' changes, last: ' + last + ')'), ms);
+            }), left).catch(() => null);
+          });
+
+          """);
     }
 
     /// <summary>File (under <c>MZ_FORENSICS_DIR</c>) the round-trip harness writes its observations to.</summary>

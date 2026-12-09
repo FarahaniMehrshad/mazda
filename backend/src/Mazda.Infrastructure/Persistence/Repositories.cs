@@ -6,6 +6,8 @@ using Mazda.Domain.Modules.Generations;
 using Mazda.Domain.Modules.Mcp;
 using Mazda.Domain.Modules.Recordings;
 using Mazda.Domain.Modules.RoundTrip;
+using Mazda.Domain.Modules.AutoLearn;
+using Mazda.Application.Modules.AutoLearn;
 
 namespace Mazda.Infrastructure.Persistence.Repositories;
 
@@ -435,5 +437,44 @@ public class UserSettingsRepository(MazdaDbContext db) : IUserSettingsRepository
         var created = UserSettings.CreateDefault(userId);
         await db.UserSettings.AddAsync(created, ct);
         return created;
+    }
+}
+
+public class AutoLearnRepository(MazdaDbContext db) : IAutoLearnRepository
+{
+    public async Task AddAsync(AutoLearnRun run, CancellationToken ct = default)
+        => await db.AutoLearnRuns.AddAsync(run, ct);
+
+    public Task<AutoLearnRun?> FindAsync(Guid id, Guid ownerId, CancellationToken ct = default)
+        => db.AutoLearnRuns.FirstOrDefaultAsync(r => r.Id == id && r.OwnerId == ownerId, ct);
+
+    public async Task<IReadOnlyList<AutoLearnRun>> ListBySignatureAsync(Guid signatureId, Guid ownerId, CancellationToken ct = default)
+        => await db.AutoLearnRuns.AsNoTracking()
+            .Where(r => r.SignatureId == signatureId && r.OwnerId == ownerId)
+            .OrderByDescending(r => r.CreatedAt)
+            .ToListAsync(ct);
+
+    public Task<AutoLearnRun?> FindLiveForOwnerAsync(Guid ownerId, CancellationToken ct = default)
+        => db.AutoLearnRuns.AsNoTracking()
+            .Where(r => r.OwnerId == ownerId && (r.Status == AutoLearnStatus.Running || r.Status == AutoLearnStatus.Analyzing))
+            .OrderByDescending(r => r.CreatedAt)
+            .FirstOrDefaultAsync(ct);
+
+    public async Task<IReadOnlyList<AutoLearnSection>> ListSectionsAsync(Guid runId, CancellationToken ct = default)
+        => await db.AutoLearnSections.Where(t => t.RunId == runId).OrderBy(t => t.Ordinal).ToListAsync(ct);
+
+    public async Task<IReadOnlyList<AutoLearnSection>> ListSectionsAsync(IReadOnlyCollection<Guid> runIds, CancellationToken ct = default)
+        => await db.AutoLearnSections.AsNoTracking().Where(t => runIds.Contains(t.RunId)).OrderBy(t => t.Ordinal).ToListAsync(ct);
+
+    public Task<AutoLearnSection?> FindSectionAsync(Guid sectionId, CancellationToken ct = default)
+        => db.AutoLearnSections.FirstOrDefaultAsync(t => t.Id == sectionId, ct);
+
+    public async Task AddSectionAsync(AutoLearnSection section, CancellationToken ct = default)
+        => await db.AutoLearnSections.AddAsync(section, ct);
+
+    public Task RemoveAsync(AutoLearnRun run, CancellationToken ct = default)
+    {
+        db.AutoLearnRuns.Remove(run);
+        return Task.CompletedTask;
     }
 }

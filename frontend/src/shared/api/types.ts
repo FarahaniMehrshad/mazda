@@ -411,6 +411,8 @@ export interface RecordingDto {
   hasProposal: boolean;
   appliedAt: string | null;
   useForGrounding: boolean;
+  /** The "learn automatically" task this recording watched; null for the user's own recordings. */
+  autoLearnSectionId?: string | null;
 }
 
 export interface RecordingEpisodesDto {
@@ -451,4 +453,65 @@ export interface ApplyRecordingResultDto {
   functionsStale: boolean;
   /** Previously learned elements replaced by a "rebuild from scratch" apply. */
   removedElements: number;
+}
+
+// ── "Learn automatically" ────────────────────────────────────────────
+
+export type AutoLearnStatus = "Running" | "Analyzing" | "Completed" | "Failed" | "Stopped";
+export type AutoLearnStopReason = "None" | "Time" | "Covered" | "User" | "Error" | "UsageLimit";
+export type AutoLearnSectionOutcome = "Open" | "Learned" | "Partial" | "Failed" | "CutShort";
+export type AutoLearnAnalysis = "None" | "Queued" | "Running" | "Ready" | "Failed";
+
+/** One part of the exploration: an area of the app and the one thing the agent tried there. */
+export interface AutoLearnSectionDto {
+  id: string;
+  ordinal: number;
+  area: string;
+  intent: string;
+  /** 1 for a new section; 2, 3, … when it went on past the size limit. */
+  part: number;
+  outcome: AutoLearnSectionOutcome;
+  summary: string;
+  learned: string;
+  /** Why Mazda closed it (CutShort). */
+  note: string;
+  recordingId: string | null;
+  actionCount: number;
+  /** This section's own analysis of its recording. */
+  analysis: AutoLearnAnalysis;
+  analysisError: string;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface AutoLearnRunDto {
+  id: string;
+  signatureId: string;
+  status: AutoLearnStatus;
+  stopReason: AutoLearnStopReason;
+  startUrl: string;
+  allowedOrigins: string[];
+  focus: string;
+  budgetMinutes: number;
+  /** The agent's cost so far (analysis is in the ledger on its own). */
+  costUsd: number;
+  error: string;
+  createdAt: string;
+  startedAt: string;
+  deadline: string;
+  exploredAt: string | null;
+  finishedAt: string | null;
+  /** The engine is running it right now. */
+  live: boolean;
+  sections: AutoLearnSectionDto[];
+}
+
+export interface AutoLearnApplyResultDto {
+  applied: number;
+  addedElements: number;
+  enrichedElements: number;
+  addedNodes: number;
+  addedEdges: number;
+  functionsStale: boolean;
+  errors: string[];
 }

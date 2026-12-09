@@ -58,6 +58,8 @@ public class RecordingSession : Entity
     public DateTime? AppliedAt { get; private set; }
     /// <summary>Feed this session's episodes to the function-catalogue generator.</summary>
     public bool UseForGrounding { get; private set; } = true;
+    /// <summary>The "learn automatically" task this recording watched; null for a recording the user made.</summary>
+    public Guid? AutoLearnSectionId { get; private set; }
 
     public const int MaxLabel = 200;
     public const int MaxUrl = 2000;
@@ -111,6 +113,8 @@ public class RecordingSession : Entity
     }
 
     public void SetUseForGrounding(bool value) { UseForGrounding = value; Touch(); }
+
+    public void LinkAutoLearnSection(Guid sectionId) { AutoLearnSectionId = sectionId; Touch(); }
 
     public void MarkStopping()
     {

@@ -4,7 +4,7 @@
 // frame.evaluate, future documents via page.addInitScript). It is a single
 // function expression; the spec calls it with a config object:
 //
-//   { sessionId, binding, allowedOrigins: string[], maskAll: boolean }
+//   { sessionId, binding, allowedOrigins: string[], maskAll: boolean, trustSyntheticSelect?: boolean }
 //
 // Everything leaves the page through window[binding](evt), a Playwright
 // exposeBinding. Event shapes:
@@ -1257,9 +1257,18 @@
     return id;
   }
 
+  // Only real input counts: a page's own scripts dispatch synthetic events
+  // all the time. One exception, for "learn automatically" only: a script's
+  // selectOption on a native <select> dispatches an untrusted `change`, and
+  // that is how Mazda's driver chooses an option.
+  function trusted(e) {
+    if (e.isTrusted) return true;
+    return !!cfg.trustSyntheticSelect && e.type === 'change' && isElement(e.target) && e.target.tagName === 'SELECT';
+  }
+
   function on(target, type, fn) {
     var wrapped = function (e) {
-      try { if (e.isTrusted) fn(e); } catch (_) { /* never break the page */ }
+      try { if (trusted(e)) fn(e); } catch (_) { /* never break the page */ }
     };
     target.addEventListener(type, wrapped, { capture: true, passive: true });
     listeners.push([target, type, wrapped]);

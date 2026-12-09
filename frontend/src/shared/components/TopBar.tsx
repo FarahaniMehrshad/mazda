@@ -129,7 +129,7 @@ export function TopBar({ crumb }: TopBarProps) {
           />
           <span>
             {!meta ? "loading"
-              : `${meta.provider === "claude-code" ? "Claude Code · " : ""}${meta.analyzerModel} · ${meta.ready ? "ready" : "not set up"}`}
+              : `${meta.provider === "claude-code" ? "Claude Code · " : meta.provider === "codex" ? "Codex · " : ""}${meta.analyzerModel || "default"} · ${meta.ready ? "ready" : "not set up"}`}
           </span>
         </button>
         <button

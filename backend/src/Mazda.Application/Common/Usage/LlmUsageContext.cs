@@ -55,6 +55,8 @@ public static class LlmUsageKinds
     public const string Catalogue = "catalogue";
     public const string FunctionFix = "function-fix";
     public const string RecordingAnalysis = "recording-analysis";
+    /// <summary>"Learn automatically": proposing tasks and the agent that does them.</summary>
+    public const string AutoLearn = "autolearn";
     public const string SignatureAnalysis = "signature-analysis";
     public const string Mcp = "mcp";
     public const string ConnectionTest = "connection-test";

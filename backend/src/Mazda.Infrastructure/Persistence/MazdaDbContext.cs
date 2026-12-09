@@ -8,6 +8,7 @@ using Mazda.Domain.Modules.Mcp;
 using Mazda.Domain.Modules.Recordings;
 using Mazda.Domain.Modules.RoundTrip;
 using Mazda.Domain.Modules.Tracing;
+using Mazda.Domain.Modules.AutoLearn;
 
 namespace Mazda.Infrastructure.Persistence;
 
@@ -60,6 +61,66 @@ internal class RoundTripShotConfig : IEntityTypeConfiguration<RoundTripShot>
         b.Property(x => x.Step).HasColumnName("step");
         b.Property(x => x.Phase).HasColumnName("phase").HasMaxLength(10);
         b.Property(x => x.JpegB64).HasColumnName("jpeg_b64");
+    }
+}
+
+internal class AutoLearnRunConfig : IEntityTypeConfiguration<AutoLearnRun>
+{
+    public void Configure(EntityTypeBuilder<AutoLearnRun> b)
+    {
+        b.ToTable("autolearn_runs");
+        b.HasKey(x => x.Id);
+        // Client-generated id: an added run must be inserted, never updated.
+        b.Property(x => x.Id).ValueGeneratedNever();
+        b.Property(x => x.OwnerId).HasColumnName("owner_id");
+        b.Property(x => x.SignatureId).HasColumnName("signature_id");
+        b.Property(x => x.Status).HasColumnName("status").HasConversion<string>().HasMaxLength(20);
+        b.Property(x => x.StopReason).HasColumnName("stop_reason").HasConversion<string>().HasMaxLength(20);
+        b.Property(x => x.StartUrl).HasColumnName("start_url").HasMaxLength(AutoLearnRun.MaxUrl);
+        b.Property(x => x.AllowedOriginsJson).HasColumnName("allowed_origins");
+        b.Property(x => x.Focus).HasColumnName("focus");
+        b.Property(x => x.BudgetMinutes).HasColumnName("budget_minutes");
+        b.Property(x => x.RiskAcceptedAt).HasColumnName("risk_accepted_at");
+        b.Property(x => x.CostUsd).HasColumnName("cost_usd").HasPrecision(18, 8);
+        b.Property(x => x.Error).HasColumnName("error");
+        b.Property(x => x.StartedAt).HasColumnName("started_at");
+        b.Property(x => x.ExploredAt).HasColumnName("explored_at");
+        b.Property(x => x.FinishedAt).HasColumnName("finished_at");
+        b.Ignore(x => x.IsLive);
+        b.Ignore(x => x.Deadline);
+        b.HasOne<Signature>().WithMany().HasForeignKey(x => x.SignatureId).OnDelete(DeleteBehavior.Cascade);
+        b.HasIndex(x => new { x.SignatureId, x.CreatedAt });
+        b.HasIndex(x => new { x.OwnerId, x.Status });
+    }
+}
+
+/// <summary>Sections have no navigation from their run: they are read and written through the repository.</summary>
+internal class AutoLearnSectionConfig : IEntityTypeConfiguration<AutoLearnSection>
+{
+    public void Configure(EntityTypeBuilder<AutoLearnSection> b)
+    {
+        b.ToTable("autolearn_sections");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).ValueGeneratedNever();
+        b.Property(x => x.RunId).HasColumnName("run_id");
+        b.Property(x => x.Ordinal).HasColumnName("ordinal");
+        b.Property(x => x.Area).HasColumnName("area").HasMaxLength(AutoLearnSection.MaxArea);
+        b.Property(x => x.Intent).HasColumnName("intent").HasMaxLength(AutoLearnSection.MaxIntent);
+        b.Property(x => x.Part).HasColumnName("part");
+        b.Property(x => x.Outcome).HasColumnName("outcome").HasConversion<string>().HasMaxLength(20);
+        b.Property(x => x.Summary).HasColumnName("summary");
+        b.Property(x => x.Learned).HasColumnName("learned");
+        b.Property(x => x.Note).HasColumnName("note");
+        b.Property(x => x.RecordingId).HasColumnName("recording_id");
+        b.Property(x => x.ActionCount).HasColumnName("action_count");
+        b.Property(x => x.Analysis).HasColumnName("analysis").HasConversion<string>().HasMaxLength(20);
+        b.Property(x => x.AnalysisError).HasColumnName("analysis_error");
+        b.Property(x => x.StartedAt).HasColumnName("started_at");
+        b.Property(x => x.FinishedAt).HasColumnName("finished_at");
+        b.Ignore(x => x.IsOpen);
+        b.Ignore(x => x.RecordingIntent);
+        b.HasOne<AutoLearnRun>().WithMany().HasForeignKey(x => x.RunId).OnDelete(DeleteBehavior.Cascade);
+        b.HasIndex(x => new { x.RunId, x.Ordinal });
     }
 }
 
@@ -129,6 +190,8 @@ public class MazdaDbContext(DbContextOptions<MazdaDbContext> options) : DbContex
     public DbSet<FunctionBodyRevision> FunctionBodyRevisions => Set<FunctionBodyRevision>();
     public DbSet<FunctionComparisonProfile> FunctionComparisonProfiles => Set<FunctionComparisonProfile>();
     public DbSet<RunTrace> RunTraces => Set<RunTrace>();
+    public DbSet<AutoLearnRun> AutoLearnRuns => Set<AutoLearnRun>();
+    public DbSet<AutoLearnSection> AutoLearnSections => Set<AutoLearnSection>();
     public DbSet<Mazda.Domain.Modules.Usage.LlmCall> LlmCalls => Set<Mazda.Domain.Modules.Usage.LlmCall>();
 
     protected override void OnModelCreating(ModelBuilder mb)
@@ -139,6 +202,8 @@ public class MazdaDbContext(DbContextOptions<MazdaDbContext> options) : DbContex
         mb.ApplyConfiguration(new FunctionBodyRevisionConfig());
         mb.ApplyConfiguration(new FunctionComparisonProfileConfig());
         mb.ApplyConfiguration(new RunTraceConfig());
+        mb.ApplyConfiguration(new AutoLearnRunConfig());
+        mb.ApplyConfiguration(new AutoLearnSectionConfig());
         mb.ApplyConfiguration(new UserConfig());
         mb.ApplyConfiguration(new UserSettingsConfig());
         mb.ApplyConfiguration(new LlmSettingsConfig());
@@ -179,6 +244,14 @@ internal class LlmSettingsConfig : IEntityTypeConfiguration<Mazda.Domain.Modules
         b.Property(x => x.ClaudeBridgeUrl).HasColumnName("claude_bridge_url").HasMaxLength(2000);
         b.Property(x => x.ClaudeAnalyzerModel).HasColumnName("claude_analyzer_model").HasMaxLength(200);
         b.Property(x => x.ClaudeGeneratorModel).HasColumnName("claude_generator_model").HasMaxLength(200);
+        b.Property(x => x.ClaudeAgentModel).HasColumnName("claude_agent_model").HasMaxLength(200);
+        b.Property(x => x.ClaudeAgentEffort).HasColumnName("claude_agent_effort").HasMaxLength(20);
+        b.Property(x => x.ClaudeAgentStopAtFiveHourPercent).HasColumnName("claude_agent_stop_at_five_hour_percent");
+        b.Property(x => x.CodexAnalyzerModel).HasColumnName("codex_analyzer_model").HasMaxLength(200);
+        b.Property(x => x.CodexGeneratorModel).HasColumnName("codex_generator_model").HasMaxLength(200);
+        b.Property(x => x.CodexAgentModel).HasColumnName("codex_agent_model").HasMaxLength(200);
+        b.Property(x => x.CodexAgentEffort).HasColumnName("codex_agent_effort").HasMaxLength(20);
+        b.Property(x => x.CodexAgentStopAtFiveHourPercent).HasColumnName("codex_agent_stop_at_five_hour_percent");
         b.Property(x => x.TimeoutSeconds).HasColumnName("timeout_seconds");
         b.Property(x => x.PricesJson).HasColumnName("prices_json");
     }
@@ -441,6 +514,7 @@ internal class RecordingSessionConfig : IEntityTypeConfiguration<RecordingSessio
         b.Property(x => x.ProposalJson).HasColumnName("proposal_json");
         b.Property(x => x.AppliedAt).HasColumnName("applied_at");
         b.Property(x => x.UseForGrounding).HasColumnName("use_for_grounding");
+        b.Property(x => x.AutoLearnSectionId).HasColumnName("autolearn_section_id");
         b.Ignore(x => x.IsActive);
         // Deleting the signature deletes its recordings (and, via the events
         // FK, their raw events).

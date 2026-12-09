@@ -29,6 +29,9 @@ public sealed class RecordingHost : IRecordingHost
     {
         public required CancellationTokenSource Cts { get; init; }
         public Task Run { get; set; } = Task.CompletedTask;
+        /// <summary>True once the recorder reported `ready`; false when it ended before that.</summary>
+        public TaskCompletionSource<bool> Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Counters Counters { get; } = new();
     }
 
     private readonly ConcurrentDictionary<Guid, Active> _active = new();
@@ -65,6 +68,25 @@ public sealed class RecordingHost : IRecordingHost
 
     public bool IsActive(Guid sessionId) => _active.ContainsKey(sessionId);
 
+    public async Task<bool> WaitReadyAsync(Guid sessionId, TimeSpan timeout, CancellationToken ct = default)
+    {
+        if (!_active.TryGetValue(sessionId, out var a)) return false;
+        try { return await a.Ready.Task.WaitAsync(timeout, ct); }
+        catch (TimeoutException) { return false; }
+    }
+
+    public async Task WaitFinishedAsync(Guid sessionId, TimeSpan timeout, CancellationToken ct = default)
+    {
+        if (!_active.TryGetValue(sessionId, out var a)) return;
+        try { await a.Run.WaitAsync(timeout, ct); }
+        catch (TimeoutException) { }
+    }
+
+    public (int Events, int Actions)? LiveCounts(Guid sessionId)
+        => _active.TryGetValue(sessionId, out var a)
+            ? (Volatile.Read(ref a.Counters.Events), Volatile.Read(ref a.Counters.Actions))
+            : null;
+
     public bool RequestStop(Guid sessionId)
     {
         if (!_active.TryGetValue(sessionId, out var a)) return false;
@@ -79,14 +101,13 @@ public sealed class RecordingHost : IRecordingHost
             throw new InvalidOperationException("Recording already running.");
 
         _registry.Reset(spec.SessionId);
-        active.Run = Task.Run(() => RunAsync(spec, active.Cts.Token));
+        active.Run = Task.Run(() => RunAsync(spec, active.Cts.Token, active.Ready, active.Counters));
     }
 
-    private async Task RunAsync(RecordingStartSpec spec, CancellationToken stopToken)
+    private async Task RunAsync(RecordingStartSpec spec, CancellationToken stopToken, TaskCompletionSource<bool> ready, Counters counters)
     {
         var sessionId = spec.SessionId;
         var channel = Channel.CreateUnbounded<RecordingEvent>(new UnboundedChannelOptions { SingleReader = true });
-        var counters = new Counters();
         var writer = Task.Run(() => WriteBatchesAsync(sessionId, channel.Reader, counters));
 
         RunnerCompletion completion = new(RunnerExitKind.Errored, -1, string.Empty);
@@ -97,7 +118,7 @@ public sealed class RecordingHost : IRecordingHost
                 sessionId,
                 script,
                 new ScriptRunOptions(
-                    OnLine: line => OnLine(sessionId, line, channel.Writer, counters),
+                    OnLine: line => OnLine(sessionId, line, channel.Writer, counters, ready),
                     StreamToRegistry: false,
                     CaptureFullLog: false,
                     GracefulStopTimeout: GracefulStop,
@@ -111,6 +132,7 @@ public sealed class RecordingHost : IRecordingHost
         }
         finally
         {
+            ready.TrySetResult(false);
             channel.Writer.TryComplete();
             try { await writer; } catch (Exception ex) { _log.LogError(ex, "Recorder {Session} event writer failed", sessionId); }
 
@@ -138,7 +160,7 @@ public sealed class RecordingHost : IRecordingHost
         public readonly Queue<string> Tail = new();   // last non-event lines, for failure diagnostics
     }
 
-    private void OnLine(Guid sessionId, string line, ChannelWriter<RecordingEvent> sink, Counters c)
+    private void OnLine(Guid sessionId, string line, ChannelWriter<RecordingEvent> sink, Counters c, TaskCompletionSource<bool> ready)
     {
         var idx = line.IndexOf(RecorderScriptBuilder.LinePrefix, StringComparison.Ordinal);
         if (idx < 0)
@@ -171,6 +193,7 @@ public sealed class RecordingHost : IRecordingHost
         Interlocked.Increment(ref c.Events);
         if (kind == "action") Interlocked.Increment(ref c.Actions);
         if (kind == "limit") c.Limited = true;
+        if (kind == "ready") ready.TrySetResult(true);
         if (kind == "end") c.EndReason = EpisodeBuilder.Str((evt["data"] as JsonObject)?["reason"]);
 
         var json = evt.ToJsonString();

@@ -54,6 +54,8 @@ RUNTIME (per agent request)
 
 **No source? Learn by watching.** For components without usable source (third-party libraries, closed bundles), you operate the component in the attached tab while Mazda records it, and it learns elements and flows from what the page did.
 
+**Or let Mazda learn automatically.** You accept responsibility, since Mazda will really use the app (create, edit, delete, submit, accept confirmations), and pick how many minutes it may explore. Claude Code then explores the attached tab on its own, one section at a time: an area of the app and one thing to try there. Each section is its own small recording, split into parts when it grows, and analyzed on its own while exploring goes on. The results come grouped by area; you apply them one by one, per area, or all at once. The agent only gets Mazda's own browser tools, and the only thing Mazda blocks is leaving the app's sites. Use a test account.
+
 **Check the functions against a recording.** A **round trip** replays a recording through the generated functions, compares each step with what you did, and fixes the functions that do something else.
 
 **See what happened.** A failed run keeps a snapshot of the page at the failing step. Every check, run and round trip has a **trace** that shows where the time went. Every LLM call is recorded with its exact tokens and cost.
@@ -181,7 +183,7 @@ These pages have no screenshots yet:
 - **Run failure snapshot:** when a step fails, the run page shows the page as it was: a screenshot, console, network and DOM.
 - **Trace** (`/traces/:id`): where the time of a function check, run or round trip went, down to each line of a function body, plus the LLM calls with their tokens and cost.
 - **Usage** (`/usage`): every LLM call with its tokens (input, cache read, cache write, output) and cost, per day, per model and per kind of work. Run and round-trip pages show their own calls.
-- **Settings** (`/settings`): the language model (Claude Code on this computer, or any OpenAI-compatible API), Test connection, and the prices used to estimate cost.
+- **Settings** (`/settings`): the language model (Claude Code or Codex on this computer, or any OpenAI-compatible API), Test connection, and the prices used to estimate cost.
 
 ---
 
@@ -435,7 +437,7 @@ In the Mazda UI TopBar, open the **CDP panel**, verify the browser is reachable,
 
 ## LLM provider configuration
 
-Choose the provider in **Settings → Language model**. The page's values override `.env`, and an empty field uses `.env`. There are two kinds of provider:
+Choose the provider in **Settings → Language model**. The page's values override `.env`, and an empty field uses `.env`. There are three providers: Claude Code or Codex on this computer, or an API key:
 
 ### Claude Code on this computer (no API key)
 
@@ -452,9 +454,27 @@ node tools/claude-bridge/bridge.mjs
 
 Then choose **Claude Code on this computer** in Settings and click **Test connection**. The defaults are `sonnet` for analysis and `opus` for code, plans and fixes. You can use any alias or full model id. Each call is isolated from your own Claude Code setup: no tools, MCP servers, hooks or CLAUDE.md are used, and no session is saved.
 
+**Learn automatically** also uses the bridge, on its `/v1/agent` route. Claude Code gets only Mazda's browser tools for the task, at `MAZDA_API_URL/api/autolearn/<run>/mcp` with a one-time token. `MAZDA_API_URL` defaults to `http://127.0.0.1:5080`, the API's published port; set it in `.env` if you changed that port. Restart an older bridge so it offers the agent route. Learning automatically needs the Claude Code provider.
+
+Settings has a **Learning automatically** block under Claude Code with three fields:
+- **Model**: the model that explores. It defaults to the generator model.
+- **Effort**: Claude Code's `--effort` level, from `low` to `max`.
+- **Stop at 5-hour usage**: a percentage. Claude Code reports how much of your subscription's 5-hour window is used after each model call. Once that reaches your percentage, exploring stops right away with the stop reason "UsageLimit", and a new run won't start until the window resets. Sections already recorded are still analyzed.
+
+The effort level and the usage stop need a bridge from this version.
+
+### Codex on this computer (no API key)
+
+The same bridge also runs the [Codex](https://developers.openai.com/codex) CLI with your own login (ChatGPT subscription). Install Codex, sign in once with `codex login`, start the bridge as above, then choose **Codex on this computer** in Settings. The bridge finds whichever CLIs are installed and needs at least one; set `CODEX_BIN` (or `CLAUDE_BIN`) in `.env` if one isn't on `PATH`.
+
+- **Models**: an empty model field uses the model your Codex is set to. Otherwise use any name `codex -m` accepts.
+- **Learning automatically** has the same three fields as for Claude Code. Effort is Codex's `model_reasoning_effort`, from `minimal` to `xhigh`. The 5-hour usage comes from Codex's app server, read at the start of each agent turn, at most every 20 s during it, and after it.
+- **Isolation**: each call runs `codex exec` in an empty temporary folder with `--ignore-user-config`, `--ignore-rules` and `--ephemeral`, in a read-only sandbox with approvals off. Codex's own tools are switched off (shell, web search, apps, plugins, browser and computer use, image tools, hooks), so while exploring its only working tools are Mazda's browser tools. Your login is the only thing used from your Codex setup.
+- **Cost**: Codex reports tokens but no cost. Its calls are priced from **Settings → Prices** when their model has a price there; on a subscription you are not billed per token anyway.
+
 ### LLM usage
 
-Every LLM call is recorded with its exact token counts: uncached input, cache reads, cache writes, output and reasoning. Each call also gets its cost. Claude Code and OpenRouter report it; for other API-key models it is estimated from the price list in **Settings → Prices**. You can see it per run and per round trip on their pages, in the runs list, and on the **Usage** page, with totals per day, model and kind of work.
+Every LLM call is recorded with its exact token counts: uncached input, cache reads, cache writes, output and reasoning. Each call also gets its cost. Claude Code and OpenRouter report it; for Codex and other API-key models it is estimated from the price list in **Settings → Prices**. You can see it per run and per round trip on their pages, in the runs list, and on the **Usage** page, with totals per day, model and kind of work.
 
 ### Any OpenAI-compatible API
 
@@ -570,6 +590,18 @@ All authenticated routes require `Authorization: Bearer <jwt>`. Full routing: [`
 | POST | `/api/recordings/{rid}/stop` | Stop recording |
 | GET | `/api/recordings/{rid}/events`, `/episodes`, `/stream` | Raw events, condensed episodes, SSE live feed |
 | POST | `/api/recordings/{rid}/analyze`, `/apply` | Analyze one recording; apply a proposal |
+| GET | `/api/recordings/{rid}/proposal` | The proposal stored by the recording's last analysis |
+
+### Learn automatically
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET / POST | `/api/signatures/{id}/autolearn` | List runs / start exploring the attached tab (`minutes`, `acceptRisk: true`, `focus`, `allowedOrigins`; needs Claude Code) |
+| GET / DELETE | `/api/autolearn/{rid}` | Get a run with its sections; delete it (its recordings stay) |
+| POST | `/api/autolearn/{rid}/stop` | Stop the run |
+| POST | `/api/autolearn/{rid}/apply` | Apply the sections' proposals in order (all, one `area`, or `sectionIds`) |
+| GET | `/api/autolearn/{rid}/stream` | SSE progress: sections, agent actions, analyses |
+| POST | `/api/autolearn/{rid}/mcp` | The agent's browser and section tools (MCP; bearer = the current call's one-time token, used by the bridge) |
 
 ### Round trips
 

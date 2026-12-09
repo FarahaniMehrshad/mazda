@@ -136,6 +136,7 @@ export const KIND_LABEL: Record<string, string> = {
   catalogue: "catalogue generation",
   "function-fix": "function fixes",
   "recording-analysis": "recording analysis",
+  autolearn: "learning automatically",
   "signature-analysis": "component analysis",
   mcp: "MCP tool runs",
   "connection-test": "connection tests",

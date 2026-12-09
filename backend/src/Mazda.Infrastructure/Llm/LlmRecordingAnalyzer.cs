@@ -177,7 +177,8 @@ public class LlmRecordingAnalyzer(ILlmGateway llm) : IRecordingAnalyzer
         Signature signature,
         IReadOnlyList<RecordedSessionInput> sessions,
         bool ignoreLearned = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyList<ProposedElement>? alsoKnown = null)
     {
         // GeneratorModel, not AnalyzerModel: one call per analysis, and
         // interpreting behaviour (which candidate generalises, which effect a
@@ -214,7 +215,17 @@ public class LlmRecordingAnalyzer(ILlmGateway llm) : IRecordingAnalyzer
                     ["elementType"] = e.ElementType,
                     ["description"] = e.ElementDescription,
                     ["logic"] = string.IsNullOrWhiteSpace(e.ElementLogic) ? null : e.ElementLogic,
-                }).ToArray()),
+                }).Concat((alsoKnown ?? Array.Empty<ProposedElement>())
+                    .Where(p => known.All(e => e.ElementSelector != p.Selector))
+                    .Select(p => (JsonNode?)new JsonObject
+                    {
+                        // Proposed by an earlier recording, not applied yet: as known as the rest.
+                        ["selector"] = p.Selector,
+                        ["category"] = p.Category,
+                        ["elementType"] = p.ElementType,
+                        ["description"] = p.Description,
+                        ["logic"] = string.IsNullOrWhiteSpace(p.Logic) ? null : p.Logic,
+                    })).ToArray()),
                 // Fresh: the flows recordings taught are forgotten with their
                 // elements; source-derived / hand-written flows stay as context.
                 ["userFlows"] = TryParse(ignoreLearned

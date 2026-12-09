@@ -8,6 +8,9 @@
   <ItemGroup>
     <!-- Page-side recorder for "learn by watching"; read at runtime by RecorderScriptBuilder. -->
     <EmbeddedResource Include="Runner\Recorder\recorder-page.js" LogicalName="Mazda.Recorder.recorder-page.js" />
+    <!-- Page-side snapshot for "learn automatically"; read at runtime by DriverScriptBuilder. -->
+    <EmbeddedResource Include="Runner\Driver\driver-page.js" LogicalName="Mazda.Driver.driver-page.js" />
+    <EmbeddedResource Include="Runner\Driver\driver-watch.js" LogicalName="Mazda.Driver.driver-watch.js" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Mazda.Tests" />

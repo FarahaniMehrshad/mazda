@@ -71,7 +71,7 @@ public interface ILlmChat
 /// <summary>
 /// Where every LLM call goes: the provider chosen in Settings (or .env).
 /// Messages use the OpenAI SDK's message types as the common format; the
-/// Claude Code provider translates them.
+/// CLI providers (Claude Code, Codex) translate them.
 /// </summary>
 public interface ILlmGateway
 {
@@ -79,14 +79,14 @@ public interface ILlmGateway
     Task<ILlmChat> ChatAsync(LlmTier tier, string purpose, CancellationToken ct = default);
 }
 
-public sealed class LlmGateway(ILlmSettingsStore store, IHttpClientFactory http, ILlmUsageRecorder usage) : ILlmGateway
+public sealed class LlmGateway(ILlmSettingsStore store, IHttpClientFactory http, ILlmUsageRecorder usage, SubscriptionUsageMonitor usageMonitor) : ILlmGateway
 {
     public async Task<ILlmChat> ChatAsync(LlmTier tier, string purpose, CancellationToken ct = default)
     {
         var s = await store.GetAsync(ct);
         var model = tier == LlmTier.Analyzer ? s.AnalyzerModel : s.GeneratorModel;
-        ILlmChat chat = s.Provider == LlmProviders.ClaudeCode
-            ? new ClaudeBridgeChat(http.CreateClient(ClaudeBridgeChat.HttpClientName), s.ClaudeBridgeUrl, s.ClaudeBridgeToken, model, s.TimeoutSeconds)
+        ILlmChat chat = s.IsCli
+            ? new ClaudeBridgeChat(http.CreateClient(ClaudeBridgeChat.HttpClientName), s.ClaudeBridgeUrl, s.ClaudeBridgeToken, model, s.TimeoutSeconds, usageMonitor, s.Provider)
             : new OpenAiCompatibleChat(s.OpenAiBaseUrl, s.OpenAiApiKey, model, s.TimeoutSeconds);
         return new MeteredChat(chat, purpose, s.Prices, usage);
     }
@@ -228,14 +228,18 @@ internal sealed class OpenAiCompatibleChat(string baseUrl, string apiKey, string
 }
 
 /// <summary>
-/// The Claude Code CLI on the user's computer, through the host bridge
-/// (<c>tools/claude-bridge/bridge.mjs</c>). The bridge runs one isolated
-/// <c>claude -p</c> per call with the user's own login.
+/// A CLI on the user's computer (Claude Code or Codex), through the host
+/// bridge (<c>tools/claude-bridge/bridge.mjs</c>). The bridge runs one
+/// isolated <c>claude -p</c> or <c>codex exec</c> per call with the user's own login.
 /// </summary>
-internal sealed class ClaudeBridgeChat(HttpClient client, string bridgeUrl, string token, string model, int timeoutSeconds) : ILlmChat
+internal sealed class ClaudeBridgeChat(
+    HttpClient client, string bridgeUrl, string token, string model, int timeoutSeconds,
+    SubscriptionUsageMonitor? usageMonitor = null, string provider = LlmProviders.ClaudeCode) : ILlmChat
 {
     public const string HttpClientName = "claude-bridge";
-    public string Provider => LlmProviders.ClaudeCode;
+    public string Provider => provider;
+    private string Cli => LlmProviders.DisplayName(provider);
+    private const string RestartBridge = "Restart it from this version: node tools/claude-bridge/bridge.mjs";
     public string Model => model;
 
     public async Task<LlmCompletion> CompleteChatSafeAsync(IEnumerable<ChatMessage> messages, ChatCompletionOptions options, CancellationToken ct = default)
@@ -245,7 +249,8 @@ internal sealed class ClaudeBridgeChat(HttpClient client, string bridgeUrl, stri
                 "CLAUDE_BRIDGE_TOKEN is not set for the API. Add it to .env (the bridge reads the same file) and restart the API: docker compose up -d api.");
 
         var request = ClaudeBridgeRequest.Build(messages, model, timeoutSeconds);
-        using var msg = new HttpRequestMessage(HttpMethod.Post, Combine(bridgeUrl, "/v1/complete"))
+        var route = provider == LlmProviders.Codex ? "/v1/codex/complete" : "/v1/complete";
+        using var msg = new HttpRequestMessage(HttpMethod.Post, Combine(bridgeUrl, route))
         {
             Content = JsonContent.Create(request, options: ClaudeBridgeRequest.Json),
         };
@@ -266,12 +271,12 @@ internal sealed class ClaudeBridgeChat(HttpClient client, string bridgeUrl, stri
         }
         catch (OperationCanceledException ex)
         {
-            throw new LlmException($"Claude Code did not answer within {timeoutSeconds} s.", ex);
+            throw new LlmException($"{Cli} did not answer within {timeoutSeconds} s.", ex);
         }
         catch (HttpRequestException ex)
         {
             throw new LlmException(
-                $"The Claude Code bridge is not reachable at {bridgeUrl}. Start it on your computer: node tools/claude-bridge/bridge.mjs ({ExceptionMessage.Describe(ex)})", ex);
+                $"The {Cli} bridge is not reachable at {bridgeUrl}. Start it on your computer: node tools/claude-bridge/bridge.mjs ({ExceptionMessage.Describe(ex)})", ex);
         }
 
         using (res)
@@ -279,15 +284,20 @@ internal sealed class ClaudeBridgeChat(HttpClient client, string bridgeUrl, stri
             var body = await res.Content.ReadAsStringAsync(ct);
             if (res.StatusCode == HttpStatusCode.Unauthorized)
                 throw new LlmException(
-                    "The Claude Code bridge rejected Mazda's token. CLAUDE_BRIDGE_TOKEN in .env must be the same for the bridge and the API (restart both after changing it).");
+                    "The bridge rejected Mazda's token. CLAUDE_BRIDGE_TOKEN in .env must be the same for the bridge and the API (restart both after changing it).");
+            if (res.StatusCode == HttpStatusCode.NotFound && provider == LlmProviders.Codex)
+                throw new LlmException($"The bridge on your computer is too old to run Codex. {RestartBridge}");
             BridgeResponse? r = null;
             try { r = JsonSerializer.Deserialize<BridgeResponse>(body, ClaudeBridgeRequest.Json); } catch (JsonException) { }
+            if (usageMonitor is not null && r?.RateLimit?.FiveHour is { } w
+                && SubscriptionUsageMonitor.FromBridge(provider, w.Utilization, w.ResetsAt) is { } reading)
+                usageMonitor.Report(reading);
             if (!res.IsSuccessStatusCode || r is null)
             {
                 var why = r?.Error ?? (body.Length > 500 ? body[..500] + "…" : body);
                 throw new LlmException(res.StatusCode == HttpStatusCode.GatewayTimeout
                     ? why
-                    : $"Claude Code ({(int)res.StatusCode}): {why}")
+                    : $"{Cli} ({(int)res.StatusCode}): {why}")
                 {
                     Usage = r?.Usage is null ? null : UsageOf(r, model),
                 };
@@ -322,7 +332,14 @@ internal sealed class ClaudeBridgeChat(HttpClient client, string bridgeUrl, stri
     }
 
     internal sealed record BridgeResponse(
-        string? Text, long InputTokens, long OutputTokens, decimal? CostUsd, long DurationMs, string? Error, BridgeUsage? Usage);
+        string? Text, long InputTokens, long OutputTokens, decimal? CostUsd, long DurationMs, string? Error, BridgeUsage? Usage,
+        BridgeRateLimit? RateLimit = null);
+
+    /// <summary>The CLI subscription usage windows, when it reported them.</summary>
+    internal sealed record BridgeRateLimit(BridgeWindow? FiveHour);
+
+    /// <summary>Utilization 0–1; resetsAt in Unix seconds.</summary>
+    internal sealed record BridgeWindow(double? Utilization, long? ResetsAt);
 
     internal sealed record BridgeUsage(
         long InputTokens, long CacheReadTokens, long CacheWriteTokens, long OutputTokens, long ThinkingTokens,

@@ -37,7 +37,9 @@ public record RecordingDto(
     bool HasEpisodes,
     bool HasProposal,
     DateTime? AppliedAt,
-    bool UseForGrounding);
+    bool UseForGrounding,
+    /// The "learn automatically" task this recording watched; null when the user recorded it.
+    Guid? AutoLearnSectionId = null);
 
 public record RecordingEventDto(int Seq, long TMs, string Kind, string? ActionId, string PayloadJson);
 
@@ -83,7 +85,7 @@ internal static class RecordingMapper
         ParseOrigins(r.AllowedOriginsJson), r.CaptureBodies, r.MaskAllInputs,
         r.EventCount, r.ActionCount, r.Truncated, r.Error,
         !string.IsNullOrWhiteSpace(r.EpisodesJson), !string.IsNullOrWhiteSpace(r.ProposalJson),
-        r.AppliedAt, r.UseForGrounding);
+        r.AppliedAt, r.UseForGrounding, r.AutoLearnSectionId);
 
     public static IReadOnlyList<string> ParseOrigins(string json)
     {
@@ -121,10 +123,11 @@ public class StartRecordingHandler(
     IRecordingHost host,
     IUserSettingsRepository userSettings,
     ICdpClient cdp,
+    Mazda.Application.Modules.AutoLearn.IAutoLearnRepository autoLearn,
     ICurrentUser me,
     IUnitOfWork uow) : IRequestHandler<StartRecordingCommand, Result<RecordingDto>>
 {
-    internal const string OrphanMessage = "The recorder process is no longer running.";
+    internal const string OrphanMessage = RecordingStarter.OrphanMessage;
 
     public async Task<Result<RecordingDto>> Handle(StartRecordingCommand cmd, CancellationToken ct)
     {
@@ -134,18 +137,14 @@ public class StartRecordingHandler(
         var sig = await signatures.FindByIdAsync(cmd.SignatureId, owner, ct);
         if (sig is null) return Result.Failure<RecordingDto>(Error.NotFound("Signature"));
 
-        // One live recorder per user: there is one attached tab per user, and
-        // two recorders on the same tab would double-record every event.
-        var active = await recordings.FindActiveForOwnerAsync(owner, ct);
-        if (active is not null)
-        {
-            if (host.IsActive(active.Id))
-                return Result.Failure<RecordingDto>(Error.Conflict(
-                    "A recording is already in progress. Stop it before starting another."));
-            // DB says live but no process backs it — an orphan. Close it out
-            // (conditionally: the host may have just finalized it).
-            await recordings.TryMarkOrphanFailedAsync(active.Id, OrphanMessage, ct);
-        }
+        // "Learn automatically" records section after section on the same tab; a
+        // recording of the user's own between two sections would capture the agent.
+        // Once exploring is over (only analyses left), the tab is free again.
+        if (await autoLearn.FindLiveForOwnerAsync(owner, ct) is { Status: Mazda.Domain.Modules.AutoLearn.AutoLearnStatus.Running })
+            return Result.Failure<RecordingDto>(Error.Conflict(
+                "Mazda is learning this tab automatically. Stop that run before recording yourself."));
+        if (await RecordingStarter.ActiveConflictAsync(recordings, host, owner, ct) is { } busy)
+            return Result.Failure<RecordingDto>(Error.Conflict(busy));
 
         var (target, error) = await CdpTargetResolver.ResolveValidatedAsync(userSettings, cdp, owner, ct);
         if (error is not null) return Result.Failure<RecordingDto>(Error.Validation(error));
@@ -179,16 +178,70 @@ public class StartRecordingHandler(
                 "The attached tab is not on an http(s) page. Navigate it to the app you want MAZDA to learn, " +
                 "or pass allowedOrigins explicitly."));
 
+        var session = await RecordingStarter.StartAsync(recordings, host, uow, new RecordingStart(
+            owner, sig.Id, target, startUrl, origins, cmd.Label, cmd.Intent,
+            cmd.CaptureBodies, cmd.MaskAllInputs, cmd.CaptureScreenshots), ct);
+        return Result.Success(session.ToDto());
+    }
+}
+
+/// <summary>What a new recording watches and how.</summary>
+public sealed record RecordingStart(
+    Guid OwnerId,
+    Guid SignatureId,
+    CdpTarget Target,
+    string StartUrl,
+    IReadOnlyList<string> AllowedOrigins,
+    string? Label,
+    string? Intent,
+    bool CaptureBodies = true,
+    bool MaskAllInputs = false,
+    bool CaptureScreenshots = true,
+    RecordingLimits? Limits = null,
+    bool TrustSyntheticSelect = false,
+    Guid? AutoLearnSectionId = null);
+
+/// <summary>
+/// Creating a recording and starting its recorder, shared by the user's own
+/// recordings and "learn automatically" (which has no request user: the owner
+/// is passed in).
+/// </summary>
+public static class RecordingStarter
+{
+    public const string OrphanMessage = "The recorder process is no longer running.";
+
+    /// <summary>
+    /// Null when the owner may start a recording, else why not. One live
+    /// recorder per user: there is one attached tab per user, and two
+    /// recorders on the same tab would double-record every event. A session
+    /// the database calls live but no process backs is closed out as an orphan.
+    /// </summary>
+    public static async Task<string?> ActiveConflictAsync(IRecordingRepository recordings, IRecordingHost host, Guid owner, CancellationToken ct)
+    {
+        var active = await recordings.FindActiveForOwnerAsync(owner, ct);
+        if (active is null) return null;
+        if (host.IsActive(active.Id)) return "A recording is already in progress. Stop it before starting another.";
+        // Conditional: the host may have just finalized it.
+        await recordings.TryMarkOrphanFailedAsync(active.Id, OrphanMessage, ct);
+        return null;
+    }
+
+    public static async Task<RecordingSession> StartAsync(
+        IRecordingRepository recordings, IRecordingHost host, IUnitOfWork uow, RecordingStart start, CancellationToken ct)
+    {
         var session = RecordingSession.Start(
-            owner, sig.Id, cmd.Label, cmd.Intent, UrlTemplater.RedactQuery(startUrl),
-            JsonSerializer.Serialize(origins), cmd.CaptureBodies, cmd.MaskAllInputs,
-            target.Port, target.TargetId);
+            start.OwnerId, start.SignatureId, start.Label, start.Intent, UrlTemplater.RedactQuery(start.StartUrl),
+            JsonSerializer.Serialize(start.AllowedOrigins), start.CaptureBodies, start.MaskAllInputs,
+            start.Target.Port, start.Target.TargetId ?? string.Empty);
+        if (start.AutoLearnSectionId is { } taskId) session.LinkAutoLearnSection(taskId);
         await recordings.AddAsync(session, ct);
         await uow.SaveChangesAsync(ct);
 
-        host.Start(new RecordingStartSpec(session.Id, target, origins, cmd.CaptureBodies, cmd.MaskAllInputs,
-            CaptureScreenshots: cmd.CaptureScreenshots && !cmd.MaskAllInputs));
-        return Result.Success(session.ToDto());
+        host.Start(new RecordingStartSpec(session.Id, start.Target, start.AllowedOrigins, start.CaptureBodies, start.MaskAllInputs,
+            CaptureScreenshots: start.CaptureScreenshots && !start.MaskAllInputs,
+            Limits: start.Limits,
+            TrustSyntheticSelect: start.TrustSyntheticSelect));
+        return session;
     }
 }
 
@@ -369,12 +422,30 @@ public class AnalyzeSignatureRecordingsHandler(
     IUnitOfWork uow) : IRequestHandler<AnalyzeSignatureRecordingsCommand, Result<RecordingProposalDto>>
 {
     /// <summary>Episode characters sent in one analysis (~60–70k tokens).</summary>
-    public const int AnalyzeBudgetChars = 240_000;
+    public const int AnalyzeBudgetChars = RecordingAnalysis.AnalyzeBudgetChars;
 
     public async Task<Result<RecordingProposalDto>> Handle(AnalyzeSignatureRecordingsCommand cmd, CancellationToken ct)
     {
         if (me.UserId is null) return Result.Failure<RecordingProposalDto>(Error.Validation("Not authenticated."));
-        var owner = me.UserId.Value;
+        return await RecordingAnalysis.AnalyzeAsync(recordings, signatures, analyzer, uow, me.UserId.Value, cmd, null, ct);
+    }
+}
+
+/// <summary>
+/// Analyzing recordings into a proposal, for a request (the handler above) or
+/// for "learn automatically", which analyzes each task's recording on its own
+/// in the background, passing what earlier tasks proposed.
+/// </summary>
+public static class RecordingAnalysis
+{
+    /// <summary>Episode characters sent in one analysis (~60–70k tokens).</summary>
+    public const int AnalyzeBudgetChars = 240_000;
+
+    /// <param name="alsoKnown">Proposed earlier and not applied yet: treated as known, so not proposed again as new.</param>
+    public static async Task<Result<RecordingProposalDto>> AnalyzeAsync(
+        IRecordingRepository recordings, ISignatureRepository signatures, IRecordingAnalyzer analyzer, IUnitOfWork uow,
+        Guid owner, AnalyzeSignatureRecordingsCommand cmd, IReadOnlyList<ProposedElement>? alsoKnown, CancellationToken ct)
+    {
         var sig = await signatures.FindByIdAsync(cmd.SignatureId, owner, ct);
         if (sig is null) return Result.Failure<RecordingProposalDto>(Error.NotFound("Signature"));
 
@@ -414,6 +485,8 @@ public class AnalyzeSignatureRecordingsHandler(
         var known = sig.Elements
             .Where(e => !cmd.Fresh || e.Origin != Mazda.Domain.Modules.Signatures.ElementOrigin.Recorded)
             .Select(e => e.ElementSelector)
+            .Concat((alsoKnown ?? Array.Empty<ProposedElement>()).Select(e => e.Selector))
+            .Distinct(StringComparer.Ordinal)
             .ToList();
 
         RecordingAnalysisResult result;
@@ -424,7 +497,8 @@ public class AnalyzeSignatureRecordingsHandler(
                 sig,
                 picked.Select(r => new RecordedSessionInput(r.Id, r.LabelIsAuto ? "" : r.Label, r.Intent, r.EpisodesJson)).ToList(),
                 cmd.Fresh,
-                ct);
+                ct,
+                alsoKnown);
         }
         catch (InvalidOperationException ex)
         {
@@ -456,6 +530,31 @@ public class AnalyzeSignatureRecordingsHandler(
         host.SetProposal(JsonSerializer.Serialize(validated));
         await uow.SaveChangesAsync(ct);
         return Result.Success(ProposalValidator.ToDto(host.Id, validated, known));
+    }
+}
+
+// ── The stored proposal, without analyzing again ─────────────────────
+
+/// <summary>The proposal stored on a recording by its last analysis (auto-learn analyzes each task's recording as it ends).</summary>
+public record GetRecordingProposalQuery(Guid Id) : IRequest<Result<RecordingProposalDto>>;
+
+public class GetRecordingProposalHandler(IRecordingRepository recordings, ISignatureRepository signatures, ICurrentUser me)
+    : IRequestHandler<GetRecordingProposalQuery, Result<RecordingProposalDto>>
+{
+    public async Task<Result<RecordingProposalDto>> Handle(GetRecordingProposalQuery q, CancellationToken ct)
+    {
+        if (me.UserId is null) return Result.Failure<RecordingProposalDto>(Error.Validation("Not authenticated."));
+        var rec = await recordings.FindByIdAsync(q.Id, me.UserId.Value, ct);
+        if (rec is null) return Result.Failure<RecordingProposalDto>(Error.NotFound("Recording"));
+        if (string.IsNullOrWhiteSpace(rec.ProposalJson))
+            return Result.Failure<RecordingProposalDto>(Error.Validation("This recording has not been analyzed yet."));
+        var sig = await signatures.FindByIdAsync(rec.SignatureId, me.UserId.Value, ct);
+        if (sig is null) return Result.Failure<RecordingProposalDto>(Error.NotFound("Signature"));
+        RecordingAnalysisResult? proposal;
+        try { proposal = JsonSerializer.Deserialize<RecordingAnalysisResult>(rec.ProposalJson); }
+        catch (JsonException) { proposal = null; }
+        if (proposal is null) return Result.Failure<RecordingProposalDto>(Error.Validation("The stored proposal is unreadable; analyze again."));
+        return Result.Success(ProposalValidator.ToDto(rec.Id, proposal, sig.Elements.Select(e => e.ElementSelector)));
     }
 }
 
@@ -838,7 +937,17 @@ public class ApplyRecordingHandler(
     public async Task<Result<ApplyRecordingResultDto>> Handle(ApplyRecordingCommand cmd, CancellationToken ct)
     {
         if (me.UserId is null) return Result.Failure<ApplyRecordingResultDto>(Error.Validation("Not authenticated."));
-        var owner = me.UserId.Value;
+        return await RecordingApply.ApplyAsync(recordings, signatures, uow, me.UserId.Value, cmd, ct);
+    }
+}
+
+/// <summary>Merging a stored proposal into its signature, for a request or for "apply all" of an auto-learn run.</summary>
+public static class RecordingApply
+{
+    public static async Task<Result<ApplyRecordingResultDto>> ApplyAsync(
+        IRecordingRepository recordings, ISignatureRepository signatures, IUnitOfWork uow,
+        Guid owner, ApplyRecordingCommand cmd, CancellationToken ct)
+    {
         var r = await recordings.FindByIdAsync(cmd.Id, owner, ct);
         if (r is null) return Result.Failure<ApplyRecordingResultDto>(Error.NotFound("Recording"));
         if (string.IsNullOrWhiteSpace(r.ProposalJson))
