@@ -73,6 +73,7 @@ internal static class RecorderScriptBuilder
             throw new InvalidOperationException("Recording requires an attached tab (CDP targetId).");
 
         var shortId = spec.SessionId.ToString("N")[..12];
+        var limits = spec.Limits;
         var cfg = new
         {
             sessionId = spec.SessionId.ToString("N"),
@@ -81,11 +82,12 @@ internal static class RecorderScriptBuilder
             maskAll = spec.MaskAllInputs,
             captureBodies = spec.CaptureBodies,
             screenshots = spec.CaptureScreenshots && !spec.MaskAllInputs,
-            maxShots = MaxScreenshots,
+            maxShots = Math.Min(MaxScreenshots, limits?.MaxScreenshots ?? MaxScreenshots),
             pictureWaitMs = PictureReadiness.MaxWaitMs,
-            maxEvents = MaxEvents,
+            maxEvents = Math.Min(MaxEvents, limits?.MaxEvents ?? MaxEvents),
             maxBytes = MaxBytes,
-            maxMs = MaxMinutes * 60_000,
+            maxMs = Math.Min(MaxMinutes, limits?.MaxMinutes ?? MaxMinutes) * 60_000,
+            trustSyntheticSelect = spec.TrustSyntheticSelect,
         };
 
         var sb = new StringBuilder();
@@ -215,7 +217,8 @@ internal static class RecorderScriptBuilder
             out(kind, evt.data ?? null, evt.actionId ?? null, { url: evt.url });
           });
 
-          const pageCfg = { sessionId: CFG.sessionId, binding: CFG.binding, allowedOrigins: CFG.allowedOrigins, maskAll: CFG.maskAll };
+          const pageCfg = { sessionId: CFG.sessionId, binding: CFG.binding, allowedOrigins: CFG.allowedOrigins, maskAll: CFG.maskAll,
+                            trustSyntheticSelect: CFG.trustSyntheticSelect };
           const installSrc = '(' + PAGE_SRC + ')(' + JSON.stringify(pageCfg) + ');';
           // Future documents (full navigations, reloads). Page-scoped, NOT
           // context-scoped: the default context holds every tab the user has.
@@ -278,6 +281,10 @@ internal static class RecorderScriptBuilder
           });
           page.on('popup', (p: any) => out('warn', { msg: 'A popup / new tab opened; it is not recorded.', url: safeOrigin(p.url()) }));
           page.on('close', () => requestStop('tab-closed'));
+          // A listener, even one that does nothing, stops Playwright from
+          // dismissing alert / confirm / prompt on its own: the person (or the
+          // auto-learn driver) answers them, and the recorder sees the result.
+          page.on('dialog', () => { });
           browser.on('disconnected', () => requestStop('disconnected'));
 
           out('ready', { url: page.url(), title: await page.title().catch(() => '') }, null, { url: page.url() });

@@ -51,7 +51,8 @@ export function UsagePage() {
           </div>
           <div style={{ color: "var(--text-3)", marginTop: 4, fontSize: 13, maxWidth: 720, lineHeight: 1.5 }}>
             Every call to the language model, exactly as the provider reported it. Claude Code reports its own cost at
-            API list prices (on a subscription you are not billed per token). For API-key models the cost is estimated
+            API list prices (on a subscription you are not billed per token). Codex reports tokens but no cost, so its
+            calls are priced from Settings when their model has a price there. For API-key models the cost is estimated
             from the prices in Settings.
           </div>
         </div>

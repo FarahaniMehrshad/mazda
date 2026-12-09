@@ -26,6 +26,7 @@ public static class DependencyInjection
         services.AddScoped<ILlmSettingsRepository, LlmSettingsRepository>();
         services.AddScoped<IRecordingRepository, RecordingRepository>();
         services.AddScoped<IRoundTripRepository, RoundTripRepository>();
+        services.AddScoped<Mazda.Application.Modules.AutoLearn.IAutoLearnRepository, AutoLearnRepository>();
         services.AddSingleton<Mazda.Application.Common.Tracing.ITraceStore, TraceStore>();
 
         // Security
@@ -56,6 +57,8 @@ public static class DependencyInjection
         services.AddSingleton<IFunctionFixer, LlmFunctionFixer>();
         services.AddSingleton<IPlanGenerator, LlmPlanGenerator>();
         services.AddSingleton<IRecordingAnalyzer, LlmRecordingAnalyzer>();
+        // "Learn automatically": the task proposer, and Claude Code doing the tasks through the bridge.
+        services.AddSingleton<Mazda.Application.Modules.AutoLearn.IBrowserAgent, CliBridgeAgent>();
 
         // Script execution (Playwright via Node inside the API container).
         services.AddSingleton<IExecutionRegistry, Runner.InMemoryExecutionRegistry>();
@@ -75,6 +78,8 @@ public static class DependencyInjection
         services.AddSingleton<Mazda.Application.Modules.RoundTrip.ICatalogueLint, Runner.CatalogueLintService>();
         // Long-lived "learn by watching" recorder processes (one per active session).
         services.AddSingleton<IRecordingHost, Runner.RecordingHost>();
+        // The hands "learn automatically" drives the attached tab with (one process per run).
+        services.AddSingleton<Mazda.Application.Modules.AutoLearn.IBrowserDriverHost, Runner.BrowserDriverHost>();
         services.AddHttpClient("cdp");
         services.AddSingleton<ICdpClient, Cdp.CdpClient>();
 

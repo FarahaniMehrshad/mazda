@@ -38,8 +38,43 @@ public sealed record ResolvedLlmSettings(
     /// <summary>The price list for estimating API-key costs (saved, or the built-in defaults).</summary>
     public IReadOnlyList<LlmPrice> Prices { get; init; } = LlmPricing.Defaults;
 
-    public string AnalyzerModel => Provider == LlmProviders.ClaudeCode ? ClaudeAnalyzerModel : OpenAiAnalyzerModel;
-    public string GeneratorModel => Provider == LlmProviders.ClaudeCode ? ClaudeGeneratorModel : OpenAiGeneratorModel;
+    /// <summary>The model Claude Code learns automatically with (saved, or the Claude generator model).</summary>
+    public string ClaudeAgentModel { get; init; } = string.Empty;
+    /// <summary>Claude Code's <c>--effort</c> for learning automatically; empty for its default.</summary>
+    public string ClaudeAgentEffort { get; init; } = string.Empty;
+    /// <summary>Learning automatically stops at this percentage of Claude Code's 5-hour limit; 0 never stops for it.</summary>
+    public int ClaudeAgentStopAtFiveHourPercent { get; init; }
+
+    /// <summary>Codex models; empty lets Codex use its own default model.</summary>
+    public string CodexAnalyzerModel { get; init; } = string.Empty;
+    public string CodexGeneratorModel { get; init; } = string.Empty;
+    /// <summary>The model Codex learns automatically with (saved, or the Codex generator model; empty = Codex's default).</summary>
+    public string CodexAgentModel { get; init; } = string.Empty;
+    /// <summary>Codex's <c>model_reasoning_effort</c> for learning automatically; empty for its default.</summary>
+    public string CodexAgentEffort { get; init; } = string.Empty;
+    /// <summary>Learning automatically with Codex stops at this percentage of its 5-hour limit; 0 never stops for it.</summary>
+    public int CodexAgentStopAtFiveHourPercent { get; init; }
+
+    public string AnalyzerModel => Provider switch
+    {
+        LlmProviders.ClaudeCode => ClaudeAnalyzerModel,
+        LlmProviders.Codex => CodexAnalyzerModel,
+        _ => OpenAiAnalyzerModel,
+    };
+    public string GeneratorModel => Provider switch
+    {
+        LlmProviders.ClaudeCode => ClaudeGeneratorModel,
+        LlmProviders.Codex => CodexGeneratorModel,
+        _ => OpenAiGeneratorModel,
+    };
+
+    /// <summary>The provider is a CLI on the user's computer, reached through the bridge.</summary>
+    public bool IsCli => LlmProviders.IsCli(Provider);
+
+    /// <summary>Learning automatically, for the provider in effect.</summary>
+    public string AgentModel => Provider == LlmProviders.Codex ? CodexAgentModel : ClaudeAgentModel;
+    public string AgentEffort => Provider == LlmProviders.Codex ? CodexAgentEffort : ClaudeAgentEffort;
+    public int AgentStopAtFiveHourPercent => Provider == LlmProviders.Codex ? CodexAgentStopAtFiveHourPercent : ClaudeAgentStopAtFiveHourPercent;
 }
 
 public static class LlmSettingsResolver
@@ -57,6 +92,8 @@ public static class LlmSettingsResolver
 
         var provider = Pick(saved?.Provider, env.Provider, LlmProviders.OpenAi);
         if (!LlmProviders.IsKnown(provider)) provider = LlmProviders.OpenAi;
+        var claudeGenerator = Pick(saved?.ClaudeGeneratorModel, env.ClaudeGeneratorModel, DefaultClaudeGeneratorModel);
+        var codexGenerator = Pick(saved?.CodexGeneratorModel, null);
         return new ResolvedLlmSettings(
             Provider: provider,
             OpenAiBaseUrl: Pick(saved?.OpenAiBaseUrl, env.OpenAiBaseUrl, "https://api.openai.com/v1"),
@@ -66,10 +103,18 @@ public static class LlmSettingsResolver
             ClaudeBridgeUrl: Pick(saved?.ClaudeBridgeUrl, env.ClaudeBridgeUrl, DefaultBridgeUrl),
             ClaudeBridgeToken: env.ClaudeBridgeToken?.Trim() ?? string.Empty,
             ClaudeAnalyzerModel: Pick(saved?.ClaudeAnalyzerModel, env.ClaudeAnalyzerModel, DefaultClaudeAnalyzerModel),
-            ClaudeGeneratorModel: Pick(saved?.ClaudeGeneratorModel, env.ClaudeGeneratorModel, DefaultClaudeGeneratorModel),
+            ClaudeGeneratorModel: claudeGenerator,
             TimeoutSeconds: saved is { TimeoutSeconds: > 0 } ? saved.TimeoutSeconds : env.TimeoutSeconds > 0 ? env.TimeoutSeconds : 600)
         {
             Prices = LlmPricing.Parse(saved?.PricesJson) ?? LlmPricing.Defaults,
+            ClaudeAgentModel = Pick(saved?.ClaudeAgentModel, null, claudeGenerator),
+            ClaudeAgentEffort = saved?.ClaudeAgentEffort ?? string.Empty,
+            ClaudeAgentStopAtFiveHourPercent = saved?.ClaudeAgentStopAtFiveHourPercent ?? 0,
+            CodexAnalyzerModel = Pick(saved?.CodexAnalyzerModel, null),
+            CodexGeneratorModel = codexGenerator,
+            CodexAgentModel = Pick(saved?.CodexAgentModel, null, codexGenerator),
+            CodexAgentEffort = saved?.CodexAgentEffort ?? string.Empty,
+            CodexAgentStopAtFiveHourPercent = saved?.CodexAgentStopAtFiveHourPercent ?? 0,
         };
     }
 }
@@ -118,6 +163,23 @@ public record LlmSettingsDto(
     /// <summary>False while the built-in defaults apply.</summary>
     public bool PricesCustomized { get; init; }
     public IReadOnlyList<LlmPrice> DefaultPrices { get; init; } = LlmPricing.Defaults;
+
+    /// <summary>Learning automatically: saved model ("" = the Claude generator model).</summary>
+    public string ClaudeAgentModel { get; init; } = string.Empty;
+    /// <summary>Learning automatically: saved effort ("" = Claude Code's default).</summary>
+    public string ClaudeAgentEffort { get; init; } = string.Empty;
+    /// <summary>Learning automatically: stop at this percentage of the 5-hour limit (0 = never).</summary>
+    public int ClaudeAgentStopAtFiveHourPercent { get; init; }
+
+    /// <summary>Codex: saved models ("" = Codex's own default).</summary>
+    public string CodexAnalyzerModel { get; init; } = string.Empty;
+    public string CodexGeneratorModel { get; init; } = string.Empty;
+    /// <summary>Codex, learning automatically: saved model ("" = the Codex generator model).</summary>
+    public string CodexAgentModel { get; init; } = string.Empty;
+    /// <summary>Codex, learning automatically: saved effort ("" = Codex's default).</summary>
+    public string CodexAgentEffort { get; init; } = string.Empty;
+    /// <summary>Codex, learning automatically: stop at this percentage of the 5-hour limit (0 = never).</summary>
+    public int CodexAgentStopAtFiveHourPercent { get; init; }
 }
 
 public record LlmDefaultsDto(
@@ -140,7 +202,7 @@ internal static class LlmSettingsMapping
     {
         var d = LlmSettingsResolver.Resolve(null, env);
         var r = LlmSettingsResolver.Resolve(s, env);
-        string? notReady = r.Provider == LlmProviders.ClaudeCode
+        string? notReady = r.IsCli
             ? (string.IsNullOrEmpty(r.ClaudeBridgeToken) ? "CLAUDE_BRIDGE_TOKEN is not set in .env for the API." : null)
             : (string.IsNullOrEmpty(r.OpenAiApiKey) ? "No API key: save one here or set LLM_API_KEY in .env." : null);
         return new LlmSettingsDto(
@@ -161,6 +223,14 @@ internal static class LlmSettingsMapping
         {
             Prices = r.Prices,
             PricesCustomized = LlmPricing.Parse(s?.PricesJson) is not null,
+            ClaudeAgentModel = s?.ClaudeAgentModel ?? "",
+            ClaudeAgentEffort = s?.ClaudeAgentEffort ?? "",
+            ClaudeAgentStopAtFiveHourPercent = s?.ClaudeAgentStopAtFiveHourPercent ?? 0,
+            CodexAnalyzerModel = s?.CodexAnalyzerModel ?? "",
+            CodexGeneratorModel = s?.CodexGeneratorModel ?? "",
+            CodexAgentModel = s?.CodexAgentModel ?? "",
+            CodexAgentEffort = s?.CodexAgentEffort ?? "",
+            CodexAgentStopAtFiveHourPercent = s?.CodexAgentStopAtFiveHourPercent ?? 0,
         };
     }
 }
@@ -195,6 +265,23 @@ public record UpdateLlmSettingsCommand(
     public IReadOnlyList<LlmPrice>? Prices { get; init; }
     /// <summary>Go back to the built-in price list.</summary>
     public bool ResetPrices { get; init; }
+
+    /// <summary>Learning automatically: model ("" = the Claude generator model). Null keeps the saved value.</summary>
+    public string? ClaudeAgentModel { get; init; }
+    /// <summary>Learning automatically: effort ("" = Claude Code's default). Null keeps the saved value.</summary>
+    public string? ClaudeAgentEffort { get; init; }
+    /// <summary>Learning automatically: stop at this percentage of the 5-hour limit (0 = never). Null keeps the saved value.</summary>
+    public int? ClaudeAgentStopAtFiveHourPercent { get; init; }
+
+    /// <summary>Codex models ("" = Codex's own default). Null keeps the saved value.</summary>
+    public string? CodexAnalyzerModel { get; init; }
+    public string? CodexGeneratorModel { get; init; }
+    /// <summary>Codex, learning automatically: model ("" = the Codex generator model). Null keeps the saved value.</summary>
+    public string? CodexAgentModel { get; init; }
+    /// <summary>Codex, learning automatically: effort ("" = Codex's default). Null keeps the saved value.</summary>
+    public string? CodexAgentEffort { get; init; }
+    /// <summary>Codex, learning automatically: stop at this percentage of the 5-hour limit (0 = never). Null keeps the saved value.</summary>
+    public int? CodexAgentStopAtFiveHourPercent { get; init; }
 }
 
 public class UpdateLlmSettingsValidator : AbstractValidator<UpdateLlmSettingsCommand>
@@ -202,7 +289,7 @@ public class UpdateLlmSettingsValidator : AbstractValidator<UpdateLlmSettingsCom
     public UpdateLlmSettingsValidator()
     {
         RuleFor(x => x.Provider).Must(p => string.IsNullOrEmpty(p) || LlmProviders.IsKnown(p))
-            .WithMessage($"Provider must be '{LlmProviders.OpenAi}' or '{LlmProviders.ClaudeCode}'.");
+            .WithMessage($"Provider must be '{LlmProviders.OpenAi}', '{LlmProviders.ClaudeCode}' or '{LlmProviders.Codex}'.");
         RuleFor(x => x.OpenAiBaseUrl).Must(BeEmptyOrHttpUrl).WithMessage("The API base URL must be an absolute http(s) URL.");
         RuleFor(x => x.ClaudeBridgeUrl).Must(BeEmptyOrHttpUrl).WithMessage("The bridge URL must be an absolute http(s) URL.");
         RuleFor(x => x.TimeoutSeconds).InclusiveBetween(0, 3600);
@@ -211,6 +298,22 @@ public class UpdateLlmSettingsValidator : AbstractValidator<UpdateLlmSettingsCom
         RuleFor(x => x.ClaudeAnalyzerModel).MaximumLength(LlmSettings.MaxModel);
         RuleFor(x => x.ClaudeGeneratorModel).MaximumLength(LlmSettings.MaxModel);
         RuleFor(x => x.OpenAiApiKey).MaximumLength(LlmSettings.MaxApiKey);
+        RuleFor(x => x.ClaudeAgentModel).MaximumLength(LlmSettings.MaxModel);
+        RuleFor(x => x.ClaudeAgentEffort)
+            .Must(e => string.IsNullOrWhiteSpace(e) || ClaudeEffortLevels.IsKnown(e.Trim().ToLowerInvariant()))
+            .WithMessage($"Effort must be one of {string.Join(", ", ClaudeEffortLevels.All)}, or empty for Claude Code's default.");
+        RuleFor(x => x.ClaudeAgentStopAtFiveHourPercent)
+            .Must(t => t is null or (>= 0 and <= 100))
+            .WithMessage("The 5-hour stop percentage must be empty or between 1 and 100.");
+        RuleFor(x => x.CodexAnalyzerModel).MaximumLength(LlmSettings.MaxModel);
+        RuleFor(x => x.CodexGeneratorModel).MaximumLength(LlmSettings.MaxModel);
+        RuleFor(x => x.CodexAgentModel).MaximumLength(LlmSettings.MaxModel);
+        RuleFor(x => x.CodexAgentEffort)
+            .Must(e => string.IsNullOrWhiteSpace(e) || CodexEffortLevels.IsKnown(e.Trim().ToLowerInvariant()))
+            .WithMessage($"Codex effort must be one of {string.Join(", ", CodexEffortLevels.All)}, or empty for Codex's default.");
+        RuleFor(x => x.CodexAgentStopAtFiveHourPercent)
+            .Must(t => t is null or (>= 0 and <= 100))
+            .WithMessage("The Codex 5-hour stop percentage must be empty or between 1 and 100.");
         RuleFor(x => x.Prices).Must(p => p is null || p.Count <= 500).WithMessage("At most 500 prices.");
         RuleForEach(x => x.Prices).ChildRules(p =>
         {
@@ -241,6 +344,11 @@ public class UpdateLlmSettingsHandler(ILlmSettingsRepository repo, ILlmSettingsS
         s.Update(c.Provider ?? "", c.OpenAiBaseUrl, c.OpenAiApiKey, c.ClearOpenAiApiKey,
             c.OpenAiAnalyzerModel, c.OpenAiGeneratorModel,
             c.ClaudeBridgeUrl, c.ClaudeAnalyzerModel, c.ClaudeGeneratorModel, c.TimeoutSeconds);
+        s.SetAgent(c.ClaudeAgentModel ?? s.ClaudeAgentModel, c.ClaudeAgentEffort ?? s.ClaudeAgentEffort,
+            c.ClaudeAgentStopAtFiveHourPercent ?? s.ClaudeAgentStopAtFiveHourPercent);
+        s.SetCodex(c.CodexAnalyzerModel ?? s.CodexAnalyzerModel, c.CodexGeneratorModel ?? s.CodexGeneratorModel,
+            c.CodexAgentModel ?? s.CodexAgentModel, c.CodexAgentEffort ?? s.CodexAgentEffort,
+            c.CodexAgentStopAtFiveHourPercent ?? s.CodexAgentStopAtFiveHourPercent);
         if (c.ResetPrices) s.SetPrices(null);
         else if (c.Prices is not null)
             s.SetPrices(LlmPricing.Serialize(c.Prices.Select(p => p with { Model = p.Model.Trim() }).ToList()));

@@ -379,6 +379,75 @@ using (var scope = app.Services.CreateScope())
             ADD COLUMN IF NOT EXISTS intent        text    NOT NULL DEFAULT '',
             ADD COLUMN IF NOT EXISTS understanding text    NOT NULL DEFAULT '';
 
+        -- "Learn automatically": an agent explores the attached tab for the
+        -- minutes the author chose, one section (area + intent) at a time;
+        -- each section is its own recording, analyzed on its own.
+        CREATE TABLE IF NOT EXISTS autolearn_runs (
+            "Id"              uuid          PRIMARY KEY,
+            owner_id          uuid          NOT NULL,
+            signature_id      uuid          NOT NULL REFERENCES signatures("Id") ON DELETE CASCADE,
+            status            varchar(20)   NOT NULL,
+            stop_reason       varchar(20)   NOT NULL DEFAULT 'None',
+            start_url         varchar(2000) NOT NULL DEFAULT '',
+            allowed_origins   text          NOT NULL DEFAULT '[]',
+            focus             text          NOT NULL DEFAULT '',
+            budget_minutes    integer       NOT NULL DEFAULT 10,
+            risk_accepted_at  timestamptz   NOT NULL DEFAULT NOW(),
+            cost_usd          numeric(18,8) NOT NULL DEFAULT 0,
+            error             text          NOT NULL DEFAULT '',
+            started_at        timestamptz   NOT NULL DEFAULT NOW(),
+            explored_at       timestamptz   NULL,
+            finished_at       timestamptz   NULL,
+            "CreatedAt"       timestamptz   NOT NULL DEFAULT NOW(),
+            "UpdatedAt"       timestamptz   NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS ix_autolearn_runs_signature ON autolearn_runs(signature_id, "CreatedAt");
+        CREATE INDEX IF NOT EXISTS ix_autolearn_runs_owner_status ON autolearn_runs(owner_id, status);
+
+        CREATE TABLE IF NOT EXISTS autolearn_sections (
+            "Id"            uuid          PRIMARY KEY,
+            run_id          uuid          NOT NULL REFERENCES autolearn_runs("Id") ON DELETE CASCADE,
+            ordinal         integer       NOT NULL DEFAULT 0,
+            area            varchar(120)  NOT NULL DEFAULT '',
+            intent          varchar(500)  NOT NULL DEFAULT '',
+            part            integer       NOT NULL DEFAULT 1,
+            outcome         varchar(20)   NOT NULL DEFAULT 'Open',
+            summary         text          NOT NULL DEFAULT '',
+            learned         text          NOT NULL DEFAULT '',
+            note            text          NOT NULL DEFAULT '',
+            recording_id    uuid          NULL,
+            action_count    integer       NOT NULL DEFAULT 0,
+            analysis        varchar(20)   NOT NULL DEFAULT 'None',
+            analysis_error  text          NOT NULL DEFAULT '',
+            started_at      timestamptz   NOT NULL DEFAULT NOW(),
+            finished_at     timestamptz   NULL,
+            "CreatedAt"     timestamptz   NOT NULL DEFAULT NOW(),
+            "UpdatedAt"     timestamptz   NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS ix_autolearn_sections_run ON autolearn_sections(run_id, ordinal);
+
+        -- The auto-learn section a recording captured; null for the user's own recordings.
+        ALTER TABLE recording_sessions
+            ADD COLUMN IF NOT EXISTS autolearn_section_id uuid NULL;
+
+        -- An auto-learn run is driven from inside the API: one still marked
+        -- live after a restart has nothing behind it.
+        UPDATE autolearn_sections
+           SET outcome = 'CutShort',
+               note    = 'The API restarted while this section was being recorded.',
+               finished_at = NOW()
+         WHERE outcome = 'Open';
+        UPDATE autolearn_sections
+           SET analysis = 'Failed',
+               analysis_error = 'The API restarted before this section was analyzed.'
+         WHERE analysis IN ('Queued', 'Running');
+        UPDATE autolearn_runs
+           SET status = 'Failed',
+               error  = 'The API restarted while this run was going.',
+               explored_at = COALESCE(explored_at, NOW()),
+               finished_at = NOW()
+         WHERE status IN ('Running', 'Analyzing');
+
         -- A recorder is an in-process child of the API. If the API went down
         -- mid-session the process died with it, so any session still marked
         -- live is an orphan.
@@ -426,6 +495,20 @@ using (var scope = app.Services.CreateScope())
         );
         -- Price list for estimating API-key costs; empty = built-in defaults.
         ALTER TABLE llm_settings ADD COLUMN IF NOT EXISTS prices_json text NOT NULL DEFAULT '';
+        -- How Claude Code runs when learning automatically; empty = default,
+        -- and a stop percentage of 0 never stops for the 5-hour limit.
+        ALTER TABLE llm_settings
+            ADD COLUMN IF NOT EXISTS claude_agent_model                     varchar(200) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS claude_agent_effort                    varchar(20)  NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS claude_agent_stop_at_five_hour_percent integer      NOT NULL DEFAULT 0;
+        -- The Codex CLI provider (same bridge): models, and how it learns
+        -- automatically. Empty = Codex's own default.
+        ALTER TABLE llm_settings
+            ADD COLUMN IF NOT EXISTS codex_analyzer_model                  varchar(200) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS codex_generator_model                 varchar(200) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS codex_agent_model                     varchar(200) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS codex_agent_effort                    varchar(20)  NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS codex_agent_stop_at_five_hour_percent integer      NOT NULL DEFAULT 0;
 
         -- The LLM usage ledger: one row per call, exactly as the provider
         -- reported it. Never pruned. owner_id is null for calls nothing
@@ -547,7 +630,10 @@ if (app.Environment.IsDevelopment())
 
 // Give live "learn by watching" recorders a chance to flush on shutdown.
 app.Lifetime.ApplicationStopping.Register(() =>
-    app.Services.GetRequiredService<Mazda.Application.Common.Abstractions.IRecordingHost>().StopAll());
+{
+    app.Services.GetRequiredService<Mazda.Application.Modules.AutoLearn.AutoLearnLive>().CancelAll();
+    app.Services.GetRequiredService<Mazda.Application.Common.Abstractions.IRecordingHost>().StopAll();
+});
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "mazda-api" }));
 app.MapMazdaEndpoints();
@@ -555,5 +641,7 @@ app.MapMazdaEndpoints();
 // SPA can keep /mcp for the in-browser UI. Auth is JWT-bearer just like the
 // REST API — MCP clients send the user's Mazda token.
 app.MapMcp("/api/mcp");
+// "Learn automatically": the browser tools of a running auto-learn task (bearer = that task's token).
+app.MapAutoLearnMcp();
 
 app.Run();

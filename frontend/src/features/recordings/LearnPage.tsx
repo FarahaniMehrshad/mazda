@@ -17,6 +17,7 @@ import {
   useStopRecording,
   useUpdateRecording,
 } from "./api";
+import { AutoLearnPanel } from "./AutoLearnPanel";
 
 /**
  * "Learn by watching".
@@ -44,6 +45,7 @@ export function LearnPage() {
   const [err, setErr] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState<{ label: string; proposal: RecordingProposalDto; fresh: boolean } | null>(null);
   const [applied, setApplied] = useState<string | null>(null);
+  const [mode, setMode] = useState<"watch" | "auto">("watch");
 
   const list = recordings.data ?? [];
   const active = list.find((r) => r.status === "Recording" || r.status === "Stopping") ?? null;
@@ -98,21 +100,52 @@ export function LearnPage() {
         <div style={{ padding: "32px 40px 80px", maxWidth: 1280, margin: "0 auto" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 24 }}>
             <div>
-              <div className="mz-eyebrow">LEARN BY WATCHING</div>
+              <div className="mz-eyebrow">{mode === "watch" ? "LEARN BY WATCHING" : "LEARN AUTOMATICALLY"}</div>
               <div style={{ fontSize: 22, fontWeight: 500, marginTop: 6 }}>
-                {sig.data?.name ?? "…"} — show MAZDA how it works
+                {sig.data?.name ?? "…"} — {mode === "watch" ? "show MAZDA how it works" : "let MAZDA try it out"}
               </div>
               <div style={{ fontSize: 13, color: "var(--text-3)", marginTop: 6, maxWidth: 760, lineHeight: 1.5 }}>
-                Start a recording, then use the component in your attached Chrome tab the way a user would: open
-                dropdowns, fill fields, submit, drag. MAZDA records what you did and how the page reacted, then
-                proposes elements and flows from what it saw. Use this for third-party components whose source
-                MAZDA can't read.
+                {mode === "watch"
+                  ? "Start a recording, then use the component in your attached Chrome tab the way a user would: open " +
+                    "dropdowns, fill fields, submit, drag. MAZDA records what you did and how the page reacted, then " +
+                    "proposes elements and flows from what it saw. Use this for third-party components whose source " +
+                    "MAZDA can't read."
+                  : "Claude Code or Codex explores your attached tab for the minutes you pick, one section of the app at a " +
+                    "time. MAZDA records each section on its own, just as it would record you, and analyzes it as " +
+                    "it goes."}
               </div>
             </div>
             <div style={{ display: "flex", gap: 10 }}>
               <BtnGhost onClick={() => navigate(`/signatures/${id}`)}>Elements</BtnGhost>
               <BtnGhost onClick={() => navigate(`/signatures/${id}/functions`)}>Functions →</BtnGhost>
             </div>
+          </div>
+
+          <div style={{ display: "flex", gap: 4, marginTop: 20, borderBottom: "1px solid var(--glass-stroke-2)" }}>
+            {(
+              [
+                ["watch", "Watch me"],
+                ["auto", "Learn automatically"],
+              ] as const
+            ).map(([m, label]) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setMode(m)}
+                style={{
+                  background: "none",
+                  border: "none",
+                  borderBottom: `2px solid ${mode === m ? "var(--orange-100)" : "transparent"}`,
+                  color: mode === m ? "var(--text-1)" : "var(--text-3)",
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  cursor: "pointer",
+                  marginBottom: -1,
+                }}
+              >
+                {label}
+              </button>
+            ))}
           </div>
 
           {err && (
@@ -128,6 +161,21 @@ export function LearnPage() {
             </div>
           )}
 
+          {mode === "auto" && (
+            <div style={{ marginTop: 24 }}>
+              <AutoLearnPanel
+                sigId={id!}
+                attached={attached && !active}
+                attachedOrigin={attachedOrigin.startsWith("http") ? attachedOrigin : ""}
+                onApplied={(msg) => {
+                  setApplied(msg);
+                  recordings.refetch();
+                }}
+              />
+            </div>
+          )}
+
+          {mode === "watch" && (
           <div style={{ display: "grid", gridTemplateColumns: "340px 1fr", gap: 24, marginTop: 24, alignItems: "start" }}>
             {/* ── Control ── */}
             <div className="mz-glass" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 14 }}>
@@ -208,6 +256,7 @@ export function LearnPage() {
               />
             </div>
           </div>
+          )}
         </div>
       </div>
 
@@ -400,7 +449,7 @@ function buildRows(events: RecEvent[]): FeedRow[] {
   return rows;
 }
 
-function RecordingFeed({ recordingId, onEnd }: { recordingId: string; onEnd: () => void }) {
+export function RecordingFeed({ recordingId, onEnd }: { recordingId: string; onEnd: () => void }) {
   const [events, setEvents] = useState<RecEvent[]>([]);
   const [errors, setErrors] = useState<string[]>([]);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -613,6 +662,7 @@ function RecordingList({
             <Pill tone={r.status === "Completed" ? "ok" : r.status === "Failed" ? "err" : "warn"}>{r.status}</Pill>
             <Pill>{r.actionCount} actions</Pill>
             <Pill>{duration(r)}</Pill>
+            {r.autoLearnSectionId && <Pill tone="info">auto</Pill>}
             {r.appliedAt && <Pill tone="orange">applied</Pill>}
           </div>
           {r.error && (
@@ -795,7 +845,7 @@ function EpisodesView({ id }: { id: string }) {
 
 // ── Proposal review ────────────────────────────────────────────────
 
-function ProposalReview({
+export function ProposalReview({
   sigId,
   label,
   fresh,
@@ -998,7 +1048,7 @@ function ProposalSection({
 
 // ── Small form bits ────────────────────────────────────────────────
 
-const inputStyle: CSSProperties = {
+export const inputStyle: CSSProperties = {
   width: "100%",
   boxSizing: "border-box",
   padding: "8px 10px",
@@ -1010,7 +1060,7 @@ const inputStyle: CSSProperties = {
   fontFamily: "var(--f-mono)",
 };
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
       <span style={{ fontSize: 11, color: "var(--text-3)" }}>{label}</span>
@@ -1020,7 +1070,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   );
 }
 
-function Toggle({
+export function Toggle({
   checked,
   onChange,
   children,

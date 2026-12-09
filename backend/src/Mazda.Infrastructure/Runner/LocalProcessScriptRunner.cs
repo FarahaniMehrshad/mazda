@@ -194,6 +194,8 @@ public sealed class LocalProcessScriptRunner(
         var forensicsDir = Path.Combine(runDir, "forensics");
         try { if (Directory.Exists(forensicsDir)) Directory.Delete(forensicsDir, recursive: true); } catch { }
         psi.Environment["MZ_FORENSICS_DIR"] = forensicsDir;
+        if (opts.ExtraEnv is not null)
+            foreach (var (k, v) in opts.ExtraEnv) psi.Environment[k] = v;
 
         using var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
         proc.OutputDataReceived += (_, e) => { if (e.Data is not null) Emit(e.Data); };

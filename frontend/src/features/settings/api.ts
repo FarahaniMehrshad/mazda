@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/shared/api/client";
 
-export type LlmProvider = "openai" | "claude-code";
+export type LlmProvider = "openai" | "claude-code" | "codex";
 
 /** US dollars per 1M tokens. Cached input and cache writes fall back to the input price when null. */
 export interface LlmPrice {
@@ -51,7 +51,31 @@ export interface LlmSettingsDto {
   /** False while the built-in prices apply. */
   pricesCustomized: boolean;
   defaultPrices: LlmPrice[];
+  /** Learning automatically: the model ("" = the Claude generator model). */
+  claudeAgentModel: string;
+  /** Learning automatically: Claude Code's effort ("" = its default). */
+  claudeAgentEffort: "" | ClaudeEffort;
+  /** Learning automatically stops at this percentage of the 5-hour limit (0 = never). */
+  claudeAgentStopAtFiveHourPercent: number;
+  /** Codex models ("" = the model Codex itself defaults to). */
+  codexAnalyzerModel: string;
+  codexGeneratorModel: string;
+  /** Codex, learning automatically: the model ("" = the Codex generator model). */
+  codexAgentModel: string;
+  /** Codex, learning automatically: reasoning effort ("" = Codex's default). */
+  codexAgentEffort: "" | CodexEffort;
+  /** Codex, learning automatically: stop at this percentage of the 5-hour limit (0 = never). */
+  codexAgentStopAtFiveHourPercent: number;
 }
+
+export type ClaudeEffort = "low" | "medium" | "high" | "xhigh" | "max";
+export const CLAUDE_EFFORTS: ClaudeEffort[] = ["low", "medium", "high", "xhigh", "max"];
+
+export type CodexEffort = "minimal" | "low" | "medium" | "high" | "xhigh";
+export const CODEX_EFFORTS: CodexEffort[] = ["minimal", "low", "medium", "high", "xhigh"];
+
+/** The name people know a provider by. */
+export const providerName = (p: string) => (p === "claude-code" ? "Claude Code" : p === "codex" ? "Codex" : "API key");
 
 export interface UpdateLlmSettings {
   provider: LlmProvider;
@@ -69,6 +93,16 @@ export interface UpdateLlmSettings {
   prices?: LlmPrice[];
   /** Go back to the built-in prices. */
   resetPrices?: boolean;
+  claudeAgentModel: string;
+  claudeAgentEffort: "" | ClaudeEffort;
+  /** 0 = never stop for the 5-hour limit. */
+  claudeAgentStopAtFiveHourPercent: number;
+  codexAnalyzerModel: string;
+  codexGeneratorModel: string;
+  codexAgentModel: string;
+  codexAgentEffort: "" | CodexEffort;
+  /** 0 = never stop for the 5-hour limit. */
+  codexAgentStopAtFiveHourPercent: number;
 }
 
 export interface LlmTestResult {

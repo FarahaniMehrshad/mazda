@@ -401,6 +401,7 @@ The Application layer defines the contracts; Infrastructure implements them.
 | `IFunctionCatalogueGenerator` | 6 | State + action functions |
 | `IFunctionFixer` | 6 | "Fix with AI": a new body for a function whose test failed |
 | `IRecordingAnalyzer` | Learn | Elements and flows from recordings |
+| `IBrowserAgent` | Learn automatically | Claude Code or Codex exploring one section through Mazda's browser tools (not a chat call) |
 | `IReversePlanner` | Round trip | The calls that reproduce a recording |
 | `IEffectJudge` | Round trip | Picture judge (optional) |
 | `IRoundTripFixer` | Round trip | Diagnosis and fix of a step that differs |
@@ -416,7 +417,7 @@ The Application layer defines the contracts; Infrastructure implements them.
 **Implementations** live in `Mazda.Infrastructure.Llm` (`LlmComponentAnalyzer`,
 `LlmInformationalAnalyzer`, `LlmRelationshipAnalyzer`, `LlmFlowAnalyzer`,
 `LlmFunctionCatalogueGenerator`, `LlmPlanGenerator`, `LlmFunctionFixer`,
-`LlmRecordingAnalyzer`, `LlmReversePlanner`, `LlmEffectJudge`, `LlmRoundTripFixer`) and
+`LlmRecordingAnalyzer`, `ClaudeBridgeAgent`, `LlmReversePlanner`, `LlmEffectJudge`, `LlmRoundTripFixer`) and
 `Mazda.Infrastructure.Runner` (`FunctionHarnessBuilder`, `StateGatherer`,
 `PlanInterpreter`, `LocalProcessScriptRunner`).
 
@@ -449,8 +450,26 @@ solid instruction-following to ground arguments in observed state.
   - **Listening address:** the bridge listens on the docker0 address (what
     `host.docker.internal` resolves to on Linux), else 127.0.0.1, never 0.0.0.0 unless told.
   - **Limits:** at most 2 calls run at once; each process is killed at its timeout.
+- `codex`: the Codex CLI on the user's computer, through the same bridge and the same
+  `ClaudeBridgeChat`, which posts to `/v1/codex/complete` instead (an older bridge answers 404,
+  shown as "too old to run Codex"). `tools/claude-bridge/codex.mjs` runs one `codex exec --json`
+  per call.
+  - **Isolation:** an empty temporary folder, `--ignore-user-config --ignore-rules --ephemeral
+    --skip-git-repo-check`, `-s read-only`, `approval_policy="never"`, `web_search="disabled"`,
+    and `--disable` for Codex's own tools (shell, unified exec, apps, plugins, browser and
+    computer use, image tools, hooks, goals, multi-agent). Only flags that `codex features list`
+    shows are passed, because an unknown one is fatal. The system prompt replaces Codex's base
+    instructions through `model_instructions_file`.
+  - **Images:** written to the temp folder and passed with `--image`.
+  - **Usage:** `turn.completed` gives tokens (input includes the cached part, as in OpenAI's API)
+    but no cost, so the ledger prices it from the price list by model. An empty model means
+    Codex's own default, which the ledger cannot name.
+  - **5-hour window:** `codex exec` does not report it. The bridge keeps one `codex app-server`
+    process and asks `account/rateLimits/read`, at most every 15 s; the 300-minute window is the
+    5-hour one.
 - **Settings:** chosen in the UI (`/settings`) and stored in one installation-wide row,
-  `llm_settings`. An empty field falls back to `.env` (`LLM_PROVIDER`, `LLM_*`, `CLAUDE_*`), and
+  `llm_settings`. An empty field falls back to `.env` (`LLM_PROVIDER`, `LLM_*`, `CLAUDE_*`; the
+  Codex fields have no `.env` values and fall back to Codex's own defaults), and
   `LlmSettingsResolver` (Application) is the one place that merges the two.
   - `LlmSettingsStore` caches the result for 30 s and is invalidated on save.
   - API keys are write-only: the API reports only whether one is saved. The bridge token
@@ -883,6 +902,278 @@ informational pass rebuild elements from source. Both preserve
 **Signatures without source.** Upload has a "No source? Create & learn by
 watching" action that creates an empty signature. `SignatureDto.HasSourceCode`
 lets the UI hide the source-driven steps.
+
+---
+
+## Learn automatically (auto-learn)
+
+"Learn by watching" still needs a person to use the app. Auto-learn removes
+that step: Claude Code explores the attached tab on its own for as many minutes
+as the author allows, while ordinary recordings watch.
+
+**Responsibility first.** The agent really uses the app: it creates, edits,
+deletes, submits, and accepts confirmation dialogs. Mazda blocks nothing except
+leaving the app's own sites. So the start request must carry
+`acceptRisk: true` (the panel's "I take responsibility" checkbox); the
+validator rejects it otherwise, and the run stores `risk_accepted_at`.
+
+**Flow.**
+1. *Start* (`POST /api/signatures/{id}/autolearn {minutes 1–120, focus?,
+   acceptRisk, allowedOrigins?}`) checks:
+   - the provider is Claude Code;
+   - the bridge's `/health` lists the `agent` capability;
+   - a tab is attached;
+   - no recording or other run is live.
+
+   The allowed origins default to the attached tab's origin. The run starts
+   `Running` with a deadline of start + minutes, and `AutoLearnLauncher`
+   launches `AutoLearnEngine` in the background (the same pattern as round
+   trips).
+2. *Explore.* The engine starts the driver once, then loops until the deadline
+   (no new turn with under 60 s left), until the agent calls `stop_exploring`,
+   or until a stop. Each loop iteration is **one short agent call**: a fresh
+   `claude -p` with at most 60 turns. Its prompt carries the time left, the
+   current url, the focus (when given, a hard scope: the agent picks goals only
+   inside it, never opens areas the author excludes, and calls `stop_exploring`
+   once the scope is covered), and the `ExplorationLedger`:
+   - one line per finished section (`#4 [Edit dialog] Rename a todo → learned: …`),
+     the last 40;
+   - "Seen but never tried yet": controls seen in any snapshot but never acted
+     on (role + name, up to 40), which pushes the agent towards coverage.
+
+   In the call the agent looks (`snapshot`), opens a section with
+   `begin_section{area, intent}`, acts, and closes it with
+   `end_section{outcome: learned|partial|failed, summary, learned}`. The engine
+   then gives it 15 s to stop by itself before cancelling it. At the deadline
+   the tools answer "time is up" and the agent gets 30 s to close its section.
+   A section still open when a call ends is closed `CutShort`.
+3. *Analyze.* Every closed section with at least one action, and not
+   `Failed`, goes to the run's `AnalysisQueue`, which analyzes **one recording
+   per call**. The agent and the analyses share the CLI bridge's parallel slots
+   (`CLAUDE_BRIDGE_MAX_PARALLEL`, 2 by default), which the bridge reports as
+   `maxParallel` on `/health`. While exploring, analyses use every slot but one
+   (at least one), so the agent never queues for a slot; queuing cost it up to
+   a minute before each section. Once exploring is over they use every slot (at
+   least two, at most four; `AnalysisQueue.WorkersFor`). The `run-started` feed
+   event shows the numbers. Raise `CLAUDE_BRIDGE_MAX_PARALLEL` (and restart the
+   bridge) for more analyses alongside exploring. The selectors already proposed go in as known
+   (`alsoKnown`), so later analyses add mostly what is new. Two analyses running
+   side by side may propose the same control; applying merges by selector. When exploring ends the run shows `Analyzing` until
+   the queue is drained, then `Completed`.
+4. *Apply* per section (the usual `ProposalReview`, from
+   `GET /api/recordings/{rid}/proposal`), per area or all
+   (`POST /api/autolearn/{id}/apply {sectionIds?|area?}`). Each proposal is
+   applied in order, in a fresh scope, with the review's default (untried
+   controls left out). `RecordingMerge` skips selectors the signature already
+   has, so overlapping proposals do not duplicate elements, and applying twice
+   is a no-op.
+
+**Sections: how the operations are divided.**
+- *Declared by the agent.* A section is an **area** of the app ("Todo list",
+  "Edit dialog", "Settings page") plus **one intent** ("Delete a todo I
+  created"). Browser actions are answered "call begin_section first" until one
+  is open; `snapshot` and `wait` always work. Opening a new section closes the
+  open one.
+- *One recording each.* `SectionRecorder` (the engine's `ISectionControl`)
+  creates the `autolearn_sections` row and starts a normal `RecordingSession`
+  with intent `"<area>: <intent>"`, `AutoLearnSectionId` set, recorder caps of
+  10 min / 1,500 events / 30 pictures, and `TrustSyntheticSelect`. It waits for
+  the recorder's `ready`; closing stops the recording and waits for it to be
+  saved. Its database work uses fresh scopes, because the tools call it from MCP
+  requests while the engine waits on the agent.
+- *Split by size.* Before each action the toolbox checks `SectionLimits`
+  (15 actions, 3 minutes, or 1,000 recorded events from
+  `IRecordingHost.LiveCounts`). Past one, the section is closed `CutShort`
+  ("split at the size limit") and continues as part 2, 3, … in a new
+  recording, and then the action runs. Nothing is refused for size, and no
+  recording grows large.
+- *Grouped by area* in the UI (case-insensitive), with "Apply area".
+- Recordings of `Failed` sections, of sections with no action, and of sections
+  cut short (not by a split) with fewer than two actions get
+  `UseForGrounding = false`.
+
+**The driver** (`DriverScriptBuilder`, `BrowserDriverHost`, page side
+`Runner/Driver/driver-page.js`):
+- It is one long-lived Playwright spec per run, attached to the exact
+  `targetId` like every harness. It reads `cmd-<n>.json` from `MZ_CMD_DIR`
+  (`ScriptRunOptions.ExtraEnv`), runs the command, waits with `__mzSettle`, and
+  answers `__MZ_DRV__ {n, ok, snapshot|error, note}` (a screenshot answers
+  `{n, ok, shot}`: a JPEG it wrote in the command folder, which the host reads
+  and deletes).
+- Every action is real CDP input, so the recorder records it like a person's.
+- A ref (`e12`) names one of the last snapshot's element handles, kept in Node
+  in a map by number. The driver writes nothing into the page, so the recorder
+  sees no noise.
+- Refs are **stable**. Each observe passes the previous handles and their
+  numbers to the page function, so a control still on the page keeps its
+  number and a new one gets the next unused number. After a navigation the old
+  handles are dead; the read is retried without them and numbering simply
+  continues.
+- The snapshot copies the recorder's role, name and sensitivity rules.
+  Sensitive values are never shown to the agent (it may still type into such
+  fields). The page text is `innerText`, which never contains form values.
+- Native `alert`/`confirm`/`prompt` dialogs are **accepted** (a prompt with its
+  default value) and reported to the agent. The recorder registers a no-op
+  dialog listener so its own Playwright connection does not auto-dismiss them
+  first.
+- The allowed origins are baked into the spec. After any action that leaves
+  them (a link, a redirect, `back`), the driver goes back to the last page on
+  the app and says so. A popup on another site is closed.
+- Clickables without a role are found by a pointer cursor on any tag, custom
+  elements included (`<morva-icons>`). Only the outermost pointer element counts,
+  and a pointer row of same-looking tiles lists its tiles.
+- An open popup (a CDK overlay pane, `:popover-open`, a floating `menu` or
+  `listbox`) is scanned first and its controls are listed first. Controls under
+  something on top of them (a backdrop, an overlay, a fixed bar; found by
+  hit-testing) are left out and only counted.
+- A control with no name is named from its tooltip (`aria-describedby`), a
+  `title`, an svg `<title>`, a `<use href>` or an icon component's attributes
+  (`name`, `ng-reflect-name`, …). Failing that it gets a hint from its classes
+  and its place in its row (`clickable (icon: chart icon) [3/8]`).
+- Draggable items (`draggable=true`, `.cdk-drag`) are marked, and drop lists
+  (`.cdk-drop-list`, `[dropzone]`) are listed as `dropzone`.
+- The whole page (`snapshot`, and the page given with each turn's prompt) is
+  capped: at most 150 controls and about 6k characters of page text.
+- After an action the agent gets only what changed (`SnapshotText.AfterAction`):
+  new controls, updated ones, refs that are gone and new lines of page text.
+  Unchanged controls keep their refs and are not repeated. Another path, or more
+  than 60 new controls, gets the whole page instead. Every tool result stays in
+  the agent's context for the rest of its turn, so this is most of what a
+  section costs.
+- Each turn's prompt carries the page as the last turn left it. The driver
+  still holds those handles, so the agent can `begin_section` and act without a
+  look-only `snapshot` turn.
+- An action waits at most 5 s (`DriverScriptBuilder.ActionMs`) for its control
+  to become usable. When it gives up, the error names Playwright's reason, such
+  as `<div class="cdk-overlay-backdrop"> intercepts pointer events`, so the
+  agent knows what to close. A key pressed on a control that already has the
+  focus (after typing into it) goes straight to the keyboard.
+- **Charts an action redrew** (`Runner/Driver/driver-watch.js`). A chart drawn
+  on a `<canvas>` changes no element, so the text after a drag that rebuilt it
+  said "nothing visible" and the agent spent a turn on a full screenshot.
+  - Around click, hover, type, press, select and drag (not scroll or
+    navigation), the driver arms a watch: a `MutationObserver`, plus a
+    fingerprint of each canvas. The fingerprint is a copy drawn into Mazda's own
+    96×96 `OffscreenCanvas`; `getContext` is never called on the app's
+    canvases, since that would create a context on one that has none.
+  - After the settle it collects the canvases that changed or were added, and
+    the large SVGs (at least 80×80 px, 20+ changed nodes; icons and spinners
+    don't count). If a canvas changed, it first waits for the animation to end:
+    readings 100 ms apart that match, at most 1.5 s.
+  - Each one is widened to its card (ancestors at most 2.5× its area) and named
+    by the card's first line of text.
+  - The reply says `Redrawn: the chart «…»` and carries a JPEG of just those
+    cards, cut from a plain screen copy (see `screenshot`): typically 5–12 KB.
+  - The climb to the card passes through wrappers that have no box of their own
+    (`<morva-bar-chart>`). If the card has no text, the title is taken from a
+    little higher up.
+  - No picture when more than 2 cards or over 40% of the viewport changed (a
+    layout change), when the chart is off screen, after a hover that was not
+    over that chart, or after a failed step. The text still names them.
+  - `act` attaches at most one picture: the last step's. The feed's `tool`
+    event carries `drawn` and `shotKb`.
+  - Arming and collecting take 5–20 ms when nothing was redrawn, and neither
+    changes the page (checked on a real Chrome). A crop takes 80–150 ms.
+- Each `tool` event in the feed carries `actMs` (the action, settling included)
+  and `lookMs` (reading the page afterwards). When settling ran out its 5 s,
+  `settle` says why: the requests still open, or the element that kept
+  changing.
+- Settling (`__mzSettle`, shared with the test harnesses) ignores requests open
+  for over 10 s, and a navigation forgets the requests of the page it
+  replaced. After the agent reloaded a dashboard, every later action waited the
+  full 5 s, which cost a run over 2 minutes.
+
+**The agent's tools** (`AutoLearnToolbox`, served by `Mcp/AutoLearnMcp.cs` at
+`POST /api/autolearn/{runId}/mcp`):
+- The endpoint is anonymous at the HTTP level. Every request must carry the
+  current agent call's bearer token: 32 random bytes, kept only as a SHA-256
+  hash in `AutoLearnLive`, valid only while that call runs, compared in fixed
+  time. Without it even `tools/list` is refused.
+- The tools are `snapshot begin_section end_section stop_exploring click hover
+  type press select drag act screenshot scroll navigate back wait`.
+- `act` runs up to 8 actions (click, hover, type, press, select, drag, scroll)
+  in one call, each through the same checks and recording as a single tool. It
+  stops at the first that fails, and answers with one line per step plus what
+  changed. It saves a model turn per step when the agent already has the refs
+  (filling a form, then pressing its button).
+- `drag` presses the mouse on the item and moves in small steps onto a ref or
+  onto visible text (`to_text`). That works for pointer-driven drags (CDK) and
+  for HTML5 drag and drop, and the recorder records both.
+- `screenshot` (of the viewport or around one ref) only looks: it needs no
+  section, takes no snapshot afterwards, so the refs stay valid, and returns an
+  MCP image of at most 1024 px wide.
+  - Chrome is asked only for a plain PNG copy of the screen
+    (`Page.captureScreenshot` with no clip and no scale, on a short-lived CDP
+    session).
+  - The crop and the shrinking happen in the driver process, with the PNG and
+    JPEG codecs Playwright ships (`playwright-core/lib/utilsBundle`), averaging
+    pixel blocks.
+  - Given a clip or a scale, Chrome re-renders the page under an emulated
+    viewport for a moment, and the user saw the whole page shrink. The page's
+    own scripts can't detect this.
+  - Playwright's screenshot is not used either: it may inject a caret-hiding
+    style that the recorder would see.
+  - If the codecs cannot be loaded, only whole-screen shots work.
+- `DriverSafety` checks each action. The only real rule is origins: `navigate`
+  outside the app is refused, and so is acting while the tab is somewhere else.
+  The rest catches mistakes: refs must be in the last snapshot, disabled
+  controls cannot be used, arguments must be present.
+
+**The agent** (`CliBridgeAgent` → bridge `POST /v1/agent` for Claude Code, `POST /v1/codex/agent`
+for Codex; the provider in Settings decides). Both routes stream the same NDJSON. For Codex the
+bridge runs `codex exec` as for completions, plus `mcp_servers.mazda` (url, `bearer_token_env_var`,
+`default_tools_approval_mode="approve"`). It has no turn limit, so the timeout bounds it. The
+model, effort and stop percentage come from `CodexAgentModel`, `CodexAgentEffort` and
+`CodexAgentStopAtFiveHourPercent`; `ResolvedLlmSettings.Agent*` picks the provider's set. For
+Claude Code:
+- The bridge runs `claude -p --output-format stream-json --mcp-config
+  <temp> --strict-mcp-config --tools "" --allowedTools "mcp__mazda__*"
+  --setting-sources "" --no-session-persistence --max-turns N
+  [--model M] [--effort E]`. The model and effort come from Settings
+  (`ClaudeAgentModel`, which falls back to the Claude generator model, and
+  `ClaudeAgentEffort`).
+- Claude Code's `rate_limit_event` is forwarded as
+  `{type:"rate_limit",fiveHour:{utilization,resetsAt}}`, and `/v1/complete`
+  answers carry it as `rateLimit`. Every reading goes into the
+  `SubscriptionUsageMonitor` singleton, one reading per provider (the latest reading wins, and it is dropped
+  once its window resets). The engine checks it before each turn and on each
+  reading during a turn. At `ClaudeAgentStopAtFiveHourPercent` or above, it
+  cancels the turn, closes the open section as CutShort and ends exploring
+  with stop reason `UsageLimit`. `UnavailableReasonAsync` refuses to start a
+  run while the last reading is still over the limit. The bridge advertises
+  this as the `agent-usage` capability. Codex's readings come from the app server and use the
+  same line; `/health` lists `clis` and adds the `codex` capability when Codex is installed.
+- It builds the MCP URL itself, `MAZDA_API_URL` + `/api/autolearn/<GUID>/mcp`,
+  so a caller cannot point Claude elsewhere.
+- It streams simplified NDJSON (`text`, `tool_use`, `tool_result`, `error`,
+  `result` with usage) and kills the process when the request closes.
+- Each call is one ledger row of kind `autolearn`, purpose "drive the browser";
+  the run sums them in `cost_usd`. The section analyses keep kind
+  `recording-analysis` (the queue has its own usage scope, so they never rename
+  the agent's).
+
+**Live feed.** `GET /api/autolearn/{id}/stream` (SSE, `requireKnown`) carries
+`__MZ_AL__ {type, …}` lines: `run-started`, `call-started`, `section-started`
+(with the recording id, so the UI also opens that recording's own feed),
+`agent`, `tool`, `rollover`, `limit`, `section-finished`, `covered`,
+`call-finished`, `analysis`, `exploring-finished` and `run-finished`.
+
+**Schema.**
+- `autolearn_runs` (budget, focus, risk acceptance, stop reason, cost) and
+  `autolearn_sections` (no EF navigation from their run).
+- `recording_sessions.autolearn_section_id`.
+- On boot, sections still open become `CutShort`, queued or running analyses
+  `Failed`, and runs still `Running`/`Analyzing` `Failed`.
+
+**Lifecycle.**
+- One live run per user. Manual recordings are refused while it explores (not
+  while it only analyzes).
+- `Stop` cancels the run: the agent, the open section's recording and the
+  driver stop, queued analyses are marked not done, and the run ends
+  `Stopped`. An API shutdown stops every run.
+- A failed run (browser gone, agent never starting) still analyzes what it
+  recorded. If the agent fails before any tool call (bridge down, wrong token)
+  or opens no section three turns in a row, the run fails instead of retrying.
 
 ---
 
@@ -1339,6 +1630,10 @@ ORDER BY "order";
 - **The frontend bundle is large** — roughly 3.8 MB unminified, ~1 MB gzipped.
   Monaco, ReactFlow and xyflow are the heavy hitters. Vite warns on every build;
   it is functional and the bundle has not been split.
+- **Playwright's `selectOption` dispatches an untrusted `change`.** The
+  recorder only accepts trusted events, so an auto-learn recording sets
+  `RecordingStartSpec.TrustSyntheticSelect`. The page script then accepts an
+  untrusted `change` on a native `<select>`, and nothing else.
 - **Don't name a `CancellationToken` parameter `_`** in a handler that also does
   `_ = Task.Run(...)` — the parameter shadows the discard and the compiler tries
   to assign a `Task` to a `CancellationToken`.

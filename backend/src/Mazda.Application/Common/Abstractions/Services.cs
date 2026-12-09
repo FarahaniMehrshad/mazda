@@ -633,7 +633,9 @@ public sealed record ScriptRunOptions(
     bool StreamToRegistry = true,
     bool CaptureFullLog = true,
     TimeSpan? GracefulStopTimeout = null,
-    string? PlaywrightConfigOverride = null);
+    string? PlaywrightConfigOverride = null,
+    /// Extra environment variables for the spec (e.g. where a long-lived spec reads its commands).
+    IReadOnlyDictionary<string, string>? ExtraEnv = null);
 
 // ── "Learn by watching" ───────────────────────────────────────────────
 
@@ -645,7 +647,15 @@ public sealed record RecordingStartSpec(
     bool CaptureBodies,
     bool MaskAllInputs,
     /// Capture the page after each action. Never when inputs are masked: a picture would show them.
-    bool CaptureScreenshots = true);
+    bool CaptureScreenshots = true,
+    /// Tighter caps than the defaults (auto-learn keeps each recording small); null = the defaults.
+    RecordingLimits? Limits = null,
+    /// Also record the untrusted `change` a script's selectOption dispatches on a native select.
+    /// Only for recordings of Mazda's own driver, whose selects are synthetic.
+    bool TrustSyntheticSelect = false);
+
+/// <summary>Recorder caps for one session.</summary>
+public sealed record RecordingLimits(int MaxMinutes, int MaxEvents, int MaxScreenshots);
 
 /// <summary>
 /// Owns the long-lived recorder processes. Start returns immediately; the
@@ -660,6 +670,15 @@ public interface IRecordingHost
     bool IsActive(Guid sessionId);
     /// <summary>Request stop on every active session (API shutdown).</summary>
     void StopAll();
+    /// <summary>
+    /// Waits until the recorder is attached and watching (its <c>ready</c>
+    /// event). False when it ended first, is not running here, or the timeout passed.
+    /// </summary>
+    Task<bool> WaitReadyAsync(Guid sessionId, TimeSpan timeout, CancellationToken ct = default);
+    /// <summary>Waits until the session's terminal state is saved (or the timeout passes). Returns at once when it is not running here.</summary>
+    Task WaitFinishedAsync(Guid sessionId, TimeSpan timeout, CancellationToken ct = default);
+    /// <summary>Events and actions captured so far by a running recorder; null when it is not running here.</summary>
+    (int Events, int Actions)? LiveCounts(Guid sessionId);
 }
 
 /// <summary>An element the recording analyzer proposes adding to (or matching in) the signature.</summary>
@@ -705,5 +724,11 @@ public sealed record RecordedSessionInput(Guid Id, string Label, string Intent, 
 public interface IRecordingAnalyzer
 {
     /// <param name="ignoreLearned">Hide elements previously learned from recordings (Origin = Recorded) from the model.</param>
-    Task<RecordingAnalysisResult> AnalyzeAsync(Signature signature, IReadOnlyList<RecordedSessionInput> sessions, bool ignoreLearned = false, CancellationToken ct = default);
+    /// <param name="alsoKnown">
+    /// Elements not in the signature yet but already proposed (by earlier tasks of an auto-learn run):
+    /// shown to the model as known, so it matches them instead of proposing them again.
+    /// </param>
+    Task<RecordingAnalysisResult> AnalyzeAsync(
+        Signature signature, IReadOnlyList<RecordedSessionInput> sessions, bool ignoreLearned = false,
+        CancellationToken ct = default, IReadOnlyList<ProposedElement>? alsoKnown = null);
 }

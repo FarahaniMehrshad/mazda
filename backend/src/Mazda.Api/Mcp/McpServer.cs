@@ -564,14 +564,14 @@ public static class McpServer
 
     // ── JSON-RPC envelope helpers ─────────────────────────────────
 
-    private static JsonObject Ok(JsonNode? id, JsonNode result) => new()
+    internal static JsonObject Ok(JsonNode? id, JsonNode result) => new()
     {
         ["jsonrpc"] = "2.0",
         ["id"] = id?.DeepClone() ?? null,
         ["result"] = result,
     };
 
-    private static JsonObject ErrorResponse(JsonNode? id, int code, string message) => new()
+    internal static JsonObject ErrorResponse(JsonNode? id, int code, string message) => new()
     {
         ["jsonrpc"] = "2.0",
         ["id"] = id?.DeepClone() ?? null,

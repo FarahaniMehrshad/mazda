@@ -14,8 +14,8 @@ public class LlmOptions
 {
     /// <summary>
     /// Default provider when Settings has none saved: "openai" (any
-    /// OpenAI-compatible API, below) or "claude-code" (the Claude Code CLI on
-    /// the user's computer through the host bridge, see <see cref="ClaudeBridgeOptions"/>).
+    /// OpenAI-compatible API, below), "claude-code" or "codex" (the Claude Code
+    /// or Codex CLI on the user's computer through the host bridge, see <see cref="ClaudeBridgeOptions"/>).
     /// </summary>
     public string Provider { get; set; } = "openai";
 

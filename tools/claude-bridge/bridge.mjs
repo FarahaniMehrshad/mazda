@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// Claude Code bridge: lets Mazda (running in Docker) use the Claude Code CLI
-// installed and logged in on this computer.
+// CLI bridge: lets Mazda (running in Docker) use the Claude Code CLI and/or
+// the Codex CLI installed and logged in on this computer. At least one of
+// them must be installed; Settings in Mazda chooses which one it uses.
 //
 //   node tools/claude-bridge/bridge.mjs
 //
-// Mazda sends a prompt over HTTP; the bridge runs `claude -p` with it and
-// returns the answer. Your Claude login never leaves this computer.
+// Mazda sends a prompt over HTTP; the bridge runs `claude -p` or `codex exec`
+// with it and returns the answer. Your logins never leave this computer.
 //
 // Settings come from the repository's .env (the same file docker compose reads):
 //   CLAUDE_BRIDGE_TOKEN   required; shared secret Mazda sends as a Bearer token
@@ -14,10 +15,25 @@
 //                         resolves to on Linux), else 127.0.0.1
 //   CLAUDE_BRIDGE_MAX_PARALLEL  default 2
 //   CLAUDE_BIN            default "claude"
+//   CODEX_BIN             default "codex"
+//   MAZDA_API_URL         default http://127.0.0.1:5080; where the agent route
+//                         reaches Mazda's browser tools
 //
 // Every call is isolated from your own Claude Code setup: no tools, no MCP
 // servers, no settings files (so none of your hooks), no CLAUDE.md (it runs in
 // an empty temporary folder) and no saved session.
+//
+// Claude Code routes (Codex has the same two under /v1/codex/, see codex.mjs):
+//   POST /v1/complete  one answer, no tools at all.
+//   POST /v1/agent     "learn automatically": one turn of Claude Code exploring the
+//                      browser tab Mazda attached. Its ONLY tools are Mazda's
+//                      own browser tools for that run (MCP over HTTP at
+//                      MAZDA_API_URL/api/autolearn/<run id>/mcp, with the
+//                      turn's one-time token). The bridge builds that address
+//                      itself, so a caller can never point Claude elsewhere.
+//                      Streams what the agent does as NDJSON, including
+//                      Claude Code's 5-hour usage after each model call.
+//                      Takes an optional `effort` (claude --effort).
 
 import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
@@ -25,6 +41,7 @@ import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'no
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createCodex, CODEX_EFFORTS } from './codex.mjs';
 import { timingSafeEqual } from 'node:crypto';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -50,7 +67,11 @@ const TOKEN = env('CLAUDE_BRIDGE_TOKEN', '');
 const PORT = Number(env('CLAUDE_BRIDGE_PORT', '8787'));
 const MAX_PARALLEL = Math.max(1, Number(env('CLAUDE_BRIDGE_MAX_PARALLEL', '2')));
 const CLAUDE = env('CLAUDE_BIN', 'claude');
+const CODEX = env('CODEX_BIN', 'codex');
 const MAX_BODY = 50 * 1024 * 1024;
+const MAZDA_API_URL = String(env('MAZDA_API_URL', 'http://127.0.0.1:5080')).replace(/\/+$/, '');
+const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
 if (!TOKEN) {
   console.error(`CLAUDE_BRIDGE_TOKEN is not set (looked in the environment and ${envFile}).`);
@@ -76,14 +97,19 @@ function defaultHost() {
 }
 const HOST = env('CLAUDE_BRIDGE_HOST', defaultHost());
 
-let version = 'unknown';
+let version = null;
 try {
   version = execFileSync(CLAUDE, ['--version'], { encoding: 'utf8', timeout: 20000 }).trim();
-} catch (e) {
-  console.error(`Could not run "${CLAUDE} --version": ${e.message}`);
-  console.error('Is Claude Code installed and on PATH? Set CLAUDE_BIN to its full path otherwise.');
+} catch {}
+const codex = createCodex({ bin: CODEX, mazdaApiUrl: MAZDA_API_URL });
+if (!version && !codex.available) {
+  console.error(`Neither "${CLAUDE} --version" nor "${CODEX} --version" could run.`);
+  console.error('Install Claude Code or Codex and make sure it is on PATH, or set CLAUDE_BIN / CODEX_BIN to its full path.');
   process.exit(1);
 }
+const claudeAvailable = !!version;
+process.on('exit', () => codex.close());
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));
 
 // ── A small queue: at most MAX_PARALLEL claude processes at once ──
 let running = 0;
@@ -146,6 +172,21 @@ function usageOf(result) {
   };
 }
 
+/**
+ * The subscription's 5-hour window from Claude Code's `rate_limit_event`:
+ * { fiveHour: { utilization 0–1, resetsAt Unix seconds } }, or null when the
+ * event does not carry it (API-key logins have no such window).
+ */
+function rateLimitOf(event) {
+  const info = event?.rate_limit_info ?? {};
+  const w = info.unifiedWindows?.five_hour
+    ?? (info.rateLimitType === 'five_hour' ? { utilization: info.utilization, resetsAt: info.resetsAt } : null);
+  const utilization = Number(w?.utilization);
+  if (!w || w.utilization == null || !Number.isFinite(utilization)) return null;
+  const resetsAt = Number(w.resetsAt);
+  return { fiveHour: { utilization, resetsAt: Number.isFinite(resetsAt) ? resetsAt : null } };
+}
+
 /** Runs one isolated `claude -p` call. Resolves to { status, body }. */
 function complete({ model, system, content, timeoutSec }) {
   return new Promise((done) => {
@@ -190,9 +231,14 @@ function complete({ model, system, content, timeoutSec }) {
     child.on('error', (e) => finish(500, { error: `Could not start Claude Code: ${e.message}` }));
     child.on('close', (code) => {
       let result = null;
+      let rateLimit = null;
       for (const line of out.split('\n')) {
         if (!line.trim()) continue;
-        try { const d = JSON.parse(line); if (d.type === 'result') result = d; } catch {}
+        try {
+          const d = JSON.parse(line);
+          if (d.type === 'result') result = d;
+          else if (d.type === 'rate_limit_event') rateLimit = rateLimitOf(d) ?? rateLimit;
+        } catch {}
       }
       const ms = Date.now() - started;
       if (!result) {
@@ -208,7 +254,7 @@ function complete({ model, system, content, timeoutSec }) {
           ? result.result.trim()
           : (result.errors?.join?.('; ') || result.subtype || 'unknown error');
         // A failed call can still have used tokens: report them.
-        finish(502, { error: `Claude Code failed: ${why}`, usage });
+        finish(502, { error: `Claude Code failed: ${why}`, usage, rateLimit });
         return;
       }
       console.log(`${new Date().toISOString()}  ${model || 'default'}  ${ms} ms  `
@@ -222,6 +268,7 @@ function complete({ model, system, content, timeoutSec }) {
         costUsd: usage.costUsd,
         durationMs: ms,
         usage,
+        rateLimit,
       });
     });
     child.stdin.on('error', () => {});
@@ -229,18 +276,171 @@ function complete({ model, system, content, timeoutSec }) {
   });
 }
 
+/**
+ * Runs one agent turn: `claude -p` whose only tools are Mazda's browser tools
+ * for the run. Writes NDJSON lines to `res` as the agent works:
+ *   {type:"text",text} {type:"tool_use",name,input} {type:"tool_result",text,isError}
+ *   {type:"rate_limit",fiveHour:{utilization,resetsAt}} {type:"error",error},
+ *   and last {type:"result",ok,isError,subtype,text,turns,durationMs,usage}
+ * Kills the agent when the caller goes away or the time is up.
+ */
+function agent(res, { model, effort, system, prompt, runId, mcpToken, maxTurns, timeoutSec }) {
+  return new Promise((done) => {
+    const dir = mkdtempSync(join(tmpdir(), 'mazda-agent-'));
+    const sysFile = join(dir, '.system-prompt.txt');
+    const mcpFile = join(dir, '.mcp.json');
+    writeFileSync(sysFile, system ?? '');
+    writeFileSync(mcpFile, JSON.stringify({
+      mcpServers: {
+        mazda: {
+          type: 'http',
+          url: `${MAZDA_API_URL}/api/autolearn/${runId}/mcp`,
+          headers: { Authorization: `Bearer ${mcpToken}` },
+        },
+      },
+    }));
+    const args = [
+      '-p', '--output-format', 'stream-json', '--verbose',
+      '--system-prompt-file', sysFile,
+      '--mcp-config', mcpFile,
+      '--strict-mcp-config',
+      '--tools', '',
+      '--allowedTools', 'mcp__mazda__*',
+      '--setting-sources', '',
+      '--no-session-persistence',
+      '--max-turns', String(Math.max(1, Math.min(300, Number(maxTurns) || 60))),
+    ];
+    if (model) args.push('--model', model);
+    if (effort) args.push('--effort', effort);
+
+    res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-cache' });
+    const line = (o) => { if (!res.writableEnded) res.write(JSON.stringify(o) + '\n'); };
+    const clip = (t, n) => (t.length > n ? t.slice(0, n) + '…' : t);
+
+    const started = Date.now();
+    const child = spawn(CLAUDE, args, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
+    let buf = '';
+    let err = '';
+    let gotResult = false;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      try { rmSync(dir, { recursive: true, force: true }); } catch {}
+      if (!res.writableEnded) res.end();
+      done();
+    };
+    const limit = Math.max(30, Number(timeoutSec) || 600) * 1000;
+    const timer = setTimeout(() => {
+      line({ type: 'error', error: `The agent did not finish within ${Math.round(limit / 1000)} s.` });
+      child.kill('SIGKILL');
+    }, limit);
+    // Mazda ended the turn (section closed, run stopped, out of time): stop the agent too.
+    res.on('close', () => { if (!finished) child.kill('SIGKILL'); });
+
+    const onEvent = (d) => {
+      if (d.type === 'assistant') {
+        for (const c of d.message?.content ?? []) {
+          if (c.type === 'text' && c.text?.trim()) line({ type: 'text', text: clip(c.text.trim(), 4000) });
+          else if (c.type === 'tool_use') line({ type: 'tool_use', name: c.name, input: c.input ?? {} });
+        }
+      } else if (d.type === 'user') {
+        for (const c of d.message?.content ?? []) {
+          if (c.type !== 'tool_result') continue;
+          const text = typeof c.content === 'string' ? c.content
+            : (c.content ?? []).filter((x) => x.type === 'text').map((x) => x.text).join('\n');
+          line({ type: 'tool_result', text: clip(text, 1500), isError: !!c.is_error });
+        }
+      } else if (d.type === 'rate_limit_event') {
+        const rl = rateLimitOf(d);
+        if (rl) line({ type: 'rate_limit', ...rl });
+      } else if (d.type === 'system' && d.subtype === 'init') {
+        const mazda = (d.mcp_servers ?? []).find((m) => m.name === 'mazda');
+        if (mazda && mazda.status !== 'connected')
+          line({ type: 'error', error: `Claude Code could not reach Mazda's browser tools at ${MAZDA_API_URL} (${mazda.status}). Set MAZDA_API_URL for the bridge.` });
+      } else if (d.type === 'result') {
+        gotResult = true;
+        const usage = usageOf(d);
+        const ok = !d.is_error && d.subtype === 'success';
+        console.log(`${new Date().toISOString()}  agent ${String(runId).slice(0, 8)}  ${model || 'default'}  ${Date.now() - started} ms  `
+          + `${d.num_turns ?? 0} turns  $${usage.costUsd.toFixed(6)}${ok ? '' : '  ' + (d.subtype || 'error')}`);
+        line({
+          type: 'result', ok, isError: !ok, subtype: d.subtype ?? '',
+          text: typeof d.result === 'string' ? clip(d.result, 4000) : '',
+          error: ok ? undefined : (d.errors?.join?.('; ') || undefined),
+          turns: d.num_turns ?? 0, durationMs: Date.now() - started, usage,
+        });
+      }
+    };
+
+    child.stdout.on('data', (c) => {
+      buf += c;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const l = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (!l) continue;
+        try { onEvent(JSON.parse(l)); } catch {}
+      }
+    });
+    child.stderr.on('data', (c) => { err += c; if (err.length > 20000) err = err.slice(-20000); });
+    child.on('error', (e) => { line({ type: 'error', error: `Could not start Claude Code: ${e.message}` }); finish(); });
+    child.on('close', (code) => {
+      if (buf.trim()) { try { onEvent(JSON.parse(buf.trim())); } catch {} }
+      if (!gotResult) line({ type: 'error', error: `Claude Code exited (code ${code}) without a result. ${err.trim().slice(-600)}`.trim() });
+      finish();
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(String(prompt ?? ''));
+  });
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     if (!authorized(req)) return send(res, 401, { error: 'Missing or wrong bridge token.' });
     const path = (req.url ?? '').split('?')[0];
-    if (req.method === 'GET' && path === '/health') return send(res, 200, { ok: true, version, running, waiting: waiting.length });
-    if (req.method === 'POST' && path === '/v1/complete') {
+    if (req.method === 'GET' && path === '/health') {
+      const clis = [...(claudeAvailable ? ['claude'] : []), ...(codex.available ? ['codex'] : [])];
+      const capabilities = [...(claudeAvailable ? ['complete', 'agent', 'agent-usage'] : []), ...(codex.available ? ['codex'] : [])];
+      return send(res, 200, {
+        ok: true, version: version ?? codex.version, claudeVersion: version, codexVersion: codex.version,
+        clis, running, waiting: waiting.length, maxParallel: MAX_PARALLEL, capabilities,
+      });
+    }
+    const isCodex = path.startsWith('/v1/codex/');
+    if (req.method === 'POST' && (path === '/v1/agent' || path === '/v1/codex/agent')) {
+      if (isCodex ? !codex.available : !claudeAvailable)
+        return send(res, 503, { error: isCodex
+          ? `Codex is not installed on the bridge's computer (could not run "${CODEX}"). Set CODEX_BIN and restart the bridge.`
+          : `Claude Code is not installed on the bridge's computer (could not run "${CLAUDE}"). Set CLAUDE_BIN and restart the bridge.` });
+      let body;
+      try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: `Bad request: ${e.message}` }); }
+      if (!GUID_RE.test(String(body?.runId ?? ''))) return send(res, 400, { error: 'runId must be a GUID.' });
+      if (!/^[A-Za-z0-9_-]{20,200}$/.test(String(body?.mcpToken ?? ''))) return send(res, 400, { error: 'mcpToken is missing or malformed.' });
+      if (!String(body?.prompt ?? '').trim()) return send(res, 400, { error: 'prompt is required.' });
+      const efforts = isCodex ? CODEX_EFFORTS : EFFORTS;
+      if (body?.effort != null && !efforts.has(String(body.effort)))
+        return send(res, 400, { error: `effort must be one of ${[...efforts].join(', ')}.` });
+      await acquire();
+      try {
+        if (isCodex) await codex.agent(res, body); else await agent(res, body);
+        return;
+      } finally {
+        release();
+      }
+    }
+    if (req.method === 'POST' && (path === '/v1/complete' || path === '/v1/codex/complete')) {
+      if (isCodex ? !codex.available : !claudeAvailable)
+        return send(res, 503, { error: isCodex
+          ? `Codex is not installed on the bridge's computer (could not run "${CODEX}"). Set CODEX_BIN and restart the bridge.`
+          : `Claude Code is not installed on the bridge's computer (could not run "${CLAUDE}"). Set CLAUDE_BIN and restart the bridge.` });
       let body;
       try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: `Bad request: ${e.message}` }); }
       if (!Array.isArray(body?.content) || body.content.length === 0) return send(res, 400, { error: 'content must be a non-empty array.' });
       await acquire();
       try {
-        const r = await complete(body);
+        const r = isCodex ? await codex.complete(body) : await complete(body);
         return send(res, r.status, r.body);
       } finally {
         release();
@@ -248,6 +448,7 @@ const server = http.createServer(async (req, res) => {
     }
     return send(res, 404, { error: 'Not found.' });
   } catch (e) {
+    if (res.headersSent) { try { res.end(); } catch {} return; }
     return send(res, 500, { error: String(e?.message ?? e) });
   }
 });
@@ -260,7 +461,9 @@ server.on('error', (e) => {
   process.exit(1);
 });
 server.listen(PORT, HOST, () => {
-  console.log(`Claude Code bridge (${version}) listening on http://${HOST}:${PORT}`);
-  console.log(`Mazda reaches it at http://host.docker.internal:${PORT} — choose "Claude Code on this computer" in Settings.`);
+  console.log(`CLI bridge listening on http://${HOST}:${PORT}`);
+  console.log(`  Claude Code: ${version ?? `not found (${CLAUDE})`}`);
+  console.log(`  Codex:       ${codex.version ?? `not found (${CODEX})`}`);
+  console.log(`Mazda reaches it at http://host.docker.internal:${PORT} — choose "Claude Code on this computer" or "Codex on this computer" in Settings.`);
   console.log(`At most ${MAX_PARALLEL} call(s) at once. Ctrl+C to stop.`);
 });

@@ -2,10 +2,16 @@ import { useEffect, useId, useMemo, useState, type CSSProperties, type ReactNode
 import { TopBar } from "@/shared/components/TopBar";
 import { ScreenShell, BtnPrimary, BtnGhost, Pill } from "@/shared/components/Primitives";
 import { ApiError } from "@/shared/api/client";
+import { Select } from "@/shared/components/Select";
 import {
   useLlmSettings,
   useSaveLlmSettings,
   useTestLlm,
+  CLAUDE_EFFORTS,
+  CODEX_EFFORTS,
+  providerName,
+  type ClaudeEffort,
+  type CodexEffort,
   type LlmPrice,
   type LlmProvider,
   type LlmSettingsDto,
@@ -24,6 +30,14 @@ interface Form {
   claudeBridgeUrl: string;
   claudeAnalyzerModel: string;
   claudeGeneratorModel: string;
+  claudeAgentModel: string;
+  claudeAgentEffort: "" | ClaudeEffort;
+  claudeAgentStopAtFiveHourPercent: string;
+  codexAnalyzerModel: string;
+  codexGeneratorModel: string;
+  codexAgentModel: string;
+  codexAgentEffort: "" | CodexEffort;
+  codexAgentStopAtFiveHourPercent: string;
   timeoutSeconds: string;
 }
 
@@ -38,6 +52,14 @@ function toForm(d: LlmSettingsDto): Form {
     claudeBridgeUrl: d.claudeBridgeUrl,
     claudeAnalyzerModel: d.claudeAnalyzerModel,
     claudeGeneratorModel: d.claudeGeneratorModel,
+    claudeAgentModel: d.claudeAgentModel,
+    claudeAgentEffort: d.claudeAgentEffort,
+    claudeAgentStopAtFiveHourPercent: d.claudeAgentStopAtFiveHourPercent > 0 ? String(d.claudeAgentStopAtFiveHourPercent) : "",
+    codexAnalyzerModel: d.codexAnalyzerModel,
+    codexGeneratorModel: d.codexGeneratorModel,
+    codexAgentModel: d.codexAgentModel,
+    codexAgentEffort: d.codexAgentEffort,
+    codexAgentStopAtFiveHourPercent: d.codexAgentStopAtFiveHourPercent > 0 ? String(d.codexAgentStopAtFiveHourPercent) : "",
     timeoutSeconds: d.timeoutSeconds > 0 ? String(d.timeoutSeconds) : "",
   };
 }
@@ -47,21 +69,37 @@ function toForm(d: LlmSettingsDto): Form {
  * back to their saved values, so a stray edit there can't block the save.
  */
 function onlyActive(f: Form, saved: Form): Form {
-  return f.provider === "claude-code"
-    ? {
-        ...f,
-        openAiBaseUrl: saved.openAiBaseUrl,
-        openAiApiKey: "",
-        clearOpenAiApiKey: false,
-        openAiAnalyzerModel: saved.openAiAnalyzerModel,
-        openAiGeneratorModel: saved.openAiGeneratorModel,
-      }
-    : {
-        ...f,
-        claudeBridgeUrl: saved.claudeBridgeUrl,
-        claudeAnalyzerModel: saved.claudeAnalyzerModel,
-        claudeGeneratorModel: saved.claudeGeneratorModel,
-      };
+  const out = { ...f };
+  if (f.provider !== "openai") {
+    out.openAiBaseUrl = saved.openAiBaseUrl;
+    out.openAiApiKey = "";
+    out.clearOpenAiApiKey = false;
+    out.openAiAnalyzerModel = saved.openAiAnalyzerModel;
+    out.openAiGeneratorModel = saved.openAiGeneratorModel;
+  }
+  // Claude Code and Codex share the bridge.
+  if (f.provider === "openai") out.claudeBridgeUrl = saved.claudeBridgeUrl;
+  if (f.provider !== "claude-code") {
+    out.claudeAnalyzerModel = saved.claudeAnalyzerModel;
+    out.claudeGeneratorModel = saved.claudeGeneratorModel;
+    out.claudeAgentModel = saved.claudeAgentModel;
+    out.claudeAgentEffort = saved.claudeAgentEffort;
+    out.claudeAgentStopAtFiveHourPercent = saved.claudeAgentStopAtFiveHourPercent;
+  }
+  if (f.provider !== "codex") {
+    out.codexAnalyzerModel = saved.codexAnalyzerModel;
+    out.codexGeneratorModel = saved.codexGeneratorModel;
+    out.codexAgentModel = saved.codexAgentModel;
+    out.codexAgentEffort = saved.codexAgentEffort;
+    out.codexAgentStopAtFiveHourPercent = saved.codexAgentStopAtFiveHourPercent;
+  }
+  return out;
+}
+
+/** A stop percentage from the form: 1–100, or 0 for never. */
+function percent(v: string): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.min(100, Math.round(n)) : 0;
 }
 
 function toBody(f: Form): UpdateLlmSettings {
@@ -76,6 +114,14 @@ function toBody(f: Form): UpdateLlmSettings {
     claudeBridgeUrl: f.claudeBridgeUrl.trim(),
     claudeAnalyzerModel: f.claudeAnalyzerModel.trim(),
     claudeGeneratorModel: f.claudeGeneratorModel.trim(),
+    claudeAgentModel: f.claudeAgentModel.trim(),
+    claudeAgentEffort: f.claudeAgentEffort,
+    claudeAgentStopAtFiveHourPercent: percent(f.claudeAgentStopAtFiveHourPercent),
+    codexAnalyzerModel: f.codexAnalyzerModel.trim(),
+    codexGeneratorModel: f.codexGeneratorModel.trim(),
+    codexAgentModel: f.codexAgentModel.trim(),
+    codexAgentEffort: f.codexAgentEffort,
+    codexAgentStopAtFiveHourPercent: percent(f.codexAgentStopAtFiveHourPercent),
     timeoutSeconds: Number.isFinite(t) && t > 0 ? Math.round(t) : 0,
   };
 }
@@ -155,6 +201,12 @@ export function SettingsPage() {
                 text="Uses your own Claude Code login (subscription). No API key: a small bridge on your computer runs claude for Mazda."
               />
               <ProviderCard
+                checked={form.provider === "codex"}
+                onSelect={() => set("provider", "codex")}
+                title="Codex on this computer"
+                text="Uses your own Codex login (ChatGPT subscription). No API key: the same bridge runs codex for Mazda."
+              />
+              <ProviderCard
                 checked={form.provider === "openai"}
                 onSelect={() => set("provider", "openai")}
                 title="API key (OpenAI-compatible)"
@@ -162,9 +214,34 @@ export function SettingsPage() {
               />
             </div>
 
-            {form.provider === "claude-code" ? (
+            {form.provider === "codex" ? (
               <>
-                <BridgeHelp tokenSet={d.defaults.claudeBridgeTokenSet} />
+                <BridgeHelp tokenSet={d.defaults.claudeBridgeTokenSet} cli="Codex" />
+                <Field label="Bridge URL" hint="where Mazda reaches the bridge">
+                  <input style={inputStyle} value={form.claudeBridgeUrl} placeholder={d.defaults.claudeBridgeUrl}
+                    onChange={(e) => set("claudeBridgeUrl", e.target.value)} aria-label="Bridge URL" />
+                </Field>
+                <TwoModels
+                  analyzer={form.codexAnalyzerModel} generator={form.codexGeneratorModel}
+                  analyzerDefault="Codex's default" generatorDefault="Codex's default"
+                  hint="the model names Codex accepts (codex -m); empty uses the model Codex is set to"
+                  onAnalyzer={(v) => set("codexAnalyzerModel", v)} onGenerator={(v) => set("codexGeneratorModel", v)}
+                />
+                <AutoLearnAgent<CodexEffort>
+                  cli="Codex"
+                  efforts={CODEX_EFFORTS}
+                  model={form.codexAgentModel}
+                  modelDefault={form.codexGeneratorModel.trim() || "Codex's default"}
+                  effort={form.codexAgentEffort}
+                  stopAt={form.codexAgentStopAtFiveHourPercent}
+                  onModel={(v) => set("codexAgentModel", v)}
+                  onEffort={(v) => set("codexAgentEffort", v)}
+                  onStopAt={(v) => set("codexAgentStopAtFiveHourPercent", v)}
+                />
+              </>
+            ) : form.provider === "claude-code" ? (
+              <>
+                <BridgeHelp tokenSet={d.defaults.claudeBridgeTokenSet} cli="Claude Code" />
                 <Field label="Bridge URL" hint="where Mazda reaches the bridge">
                   <input style={inputStyle} value={form.claudeBridgeUrl} placeholder={d.defaults.claudeBridgeUrl}
                     onChange={(e) => set("claudeBridgeUrl", e.target.value)} aria-label="Bridge URL" />
@@ -174,6 +251,17 @@ export function SettingsPage() {
                   analyzerDefault={d.defaults.claudeAnalyzerModel} generatorDefault={d.defaults.claudeGeneratorModel}
                   hint="sonnet, opus, haiku or a full model id"
                   onAnalyzer={(v) => set("claudeAnalyzerModel", v)} onGenerator={(v) => set("claudeGeneratorModel", v)}
+                />
+                <AutoLearnAgent<ClaudeEffort>
+                  cli="Claude Code"
+                  efforts={CLAUDE_EFFORTS}
+                  model={form.claudeAgentModel}
+                  modelDefault={form.claudeGeneratorModel.trim() || d.defaults.claudeGeneratorModel}
+                  effort={form.claudeAgentEffort}
+                  stopAt={form.claudeAgentStopAtFiveHourPercent}
+                  onModel={(v) => set("claudeAgentModel", v)}
+                  onEffort={(v) => set("claudeAgentEffort", v)}
+                  onStopAt={(v) => set("claudeAgentStopAtFiveHourPercent", v)}
                 />
               </>
             ) : (
@@ -225,7 +313,7 @@ export function SettingsPage() {
                 {test.isPending ? "Testing…" : dirty ? "Save and test" : "Test connection"}
               </BtnGhost>
               <span style={{ fontSize: 12, color: "var(--text-3)" }}>
-                In use: {d.effective.provider === "claude-code" ? "Claude Code" : "API key"} · {d.effective.analyzerModel} / {d.effective.generatorModel}
+                In use: {providerName(d.effective.provider)} · {d.effective.analyzerModel || "default"} / {d.effective.generatorModel || "default"}
               </span>
             </div>
 
@@ -421,10 +509,10 @@ function ProviderCard({ checked, onSelect, title, text }: { checked: boolean; on
   );
 }
 
-function BridgeHelp({ tokenSet }: { tokenSet: boolean }) {
+function BridgeHelp({ tokenSet, cli }: { tokenSet: boolean; cli: string }) {
   return (
     <div style={{ fontSize: 12.5, color: "var(--text-2)", lineHeight: 1.6, background: "var(--glass-1)", border: "1px solid var(--glass-stroke)", borderRadius: 10, padding: "10px 14px" }}>
-      Start the bridge on your computer and keep it running:
+      Install {cli} and sign in on your computer, then start the bridge there and keep it running:
       <pre style={codeStyle}>node tools/claude-bridge/bridge.mjs</pre>
       {tokenSet ? (
         <span style={{ color: "var(--text-3)" }}>The bridge token is set in <code>.env</code>.</span>
@@ -453,6 +541,52 @@ function TwoModels(p: {
       </Field>
       <div style={{ gridColumn: "1 / -1", fontSize: 11.5, color: "var(--text-4)", marginTop: -6 }}>Model names: {p.hint}.</div>
     </div>
+  );
+}
+
+function AutoLearnAgent<E extends string>(p: {
+  cli: string; efforts: E[];
+  model: string; modelDefault: string; effort: "" | E; stopAt: string;
+  onModel: (v: string) => void; onEffort: (v: "" | E) => void; onStopAt: (v: string) => void;
+}) {
+  const pct = Number(p.stopAt);
+  const badPct = p.stopAt !== "" && (!Number.isFinite(pct) || pct < 1 || pct > 100);
+  return (
+    <section aria-label="Learning automatically" style={{ display: "flex", flexDirection: "column", gap: 12, borderTop: "1px solid var(--glass-stroke)", paddingTop: 16 }}>
+      <div>
+        <div style={{ fontSize: 14, fontWeight: 500 }}>Learning automatically</div>
+        <div style={{ color: "var(--text-3)", marginTop: 4, fontSize: 12, lineHeight: 1.5 }}>
+          How {p.cli} explores the app when it learns on its own. Empty fields use the defaults.
+        </div>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12, alignItems: "end" }}>
+        <Field label="Model" hint="explores the app">
+          <input style={inputStyle} value={p.model} placeholder={p.modelDefault}
+            onChange={(e) => p.onModel(e.target.value)} aria-label="Learning automatically model" />
+        </Field>
+        <Field label="Effort">
+          <Select<"default" | E>
+            value={p.effort || "default"}
+            options={[
+              { value: "default" as const, label: `${p.cli}'s default` },
+              ...p.efforts.map((x) => ({ value: x, label: x })),
+            ]}
+            onChange={(v) => p.onEffort(v === "default" ? "" : (v as E))}
+            ariaLabel="Learning automatically effort"
+          />
+        </Field>
+        <Field label="Stop at 5-hour usage" hint="%">
+          <input style={inputStyle} inputMode="numeric" value={p.stopAt} placeholder="never"
+            onChange={(e) => p.onStopAt(e.target.value.replace(/[^0-9]/g, "").slice(0, 3))}
+            aria-label="Stop at this percentage of the 5-hour limit" aria-invalid={badPct} />
+        </Field>
+      </div>
+      <div style={{ fontSize: 11.5, color: badPct ? "#f0a89e" : "var(--text-4)", marginTop: -4, lineHeight: 1.5 }}>
+        {badPct
+          ? "Use a percentage from 1 to 100, or leave it empty to never stop."
+          : `Exploring stops once your ${p.cli} subscription's 5-hour usage reaches this percentage, and a new run won't start until the window resets. Sections already recorded are still analyzed.`}
+      </div>
+    </section>
   );
 }
 

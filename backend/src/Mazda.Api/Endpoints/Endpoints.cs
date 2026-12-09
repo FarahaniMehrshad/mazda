@@ -10,6 +10,7 @@ using Mazda.Application.Modules.Cdp;
 using Mazda.Application.Modules.Recordings;
 using Mazda.Application.Modules.Signatures;
 using Mazda.Application.Modules.RoundTrip;
+using Mazda.Application.Modules.AutoLearn;
 using Mazda.Infrastructure.Llm;
 
 namespace Mazda.Api.Endpoints;
@@ -23,13 +24,13 @@ public static class Endpoints
         app.MapGet("/api/meta", async (Mazda.Application.Modules.Settings.ILlmSettingsStore store, CancellationToken ct) =>
         {
             var s = await store.GetAsync(ct);
-            var claude = s.Provider == Mazda.Domain.Modules.Settings.LlmProviders.ClaudeCode;
+            var cli = s.IsCli;
             return Results.Ok(new
             {
                 provider = s.Provider,
                 analyzerModel = s.AnalyzerModel,
                 generatorModel = s.GeneratorModel,
-                ready = claude ? !string.IsNullOrEmpty(s.ClaudeBridgeToken) : !string.IsNullOrEmpty(s.OpenAiApiKey),
+                ready = cli ? !string.IsNullOrEmpty(s.ClaudeBridgeToken) : !string.IsNullOrEmpty(s.OpenAiApiKey),
             });
         }).WithTags("Meta");
 
@@ -330,6 +331,28 @@ public static class Endpoints
         rts.MapGet("/{rid:guid}/shots/{side}/{step:int}/{phase}", async (Guid rid, string side, int step, string phase, [FromQuery] int? run, ISender s) =>
             (await s.Send(new GetRoundTripShotQuery(rid, side, step, phase, run))).ToHttp());
 
+        // ── "Learn automatically" ─────────────────────────────────
+        // Start: the author accepts responsibility and picks the minutes; the
+        // agent then explores the attached tab through the run's MCP endpoint
+        // (Mcp/AutoLearnMcp.cs), one section (area + intent) and one recording
+        // at a time, each analyzed on its own. Progress is the SSE stream below.
+        sigs.MapGet("/{id:guid}/autolearn", async (Guid id, ISender s) =>
+            (await s.Send(new ListAutoLearnRunsQuery(id))).ToHttp());
+        sigs.MapPost("/{id:guid}/autolearn", async (Guid id, [FromBody] StartAutoLearnBody body, ISender s) =>
+            (await s.Send(new StartAutoLearnCommand(id, body.Minutes ?? 10, body.Focus, body.AcceptRisk ?? false, body.AllowedOrigins))).ToHttp());
+
+        var auto = app.MapGroup("/api/autolearn").RequireAuthorization().WithTags("AutoLearn");
+        auto.MapGet("/{rid:guid}", async (Guid rid, ISender s) =>
+            (await s.Send(new GetAutoLearnRunQuery(rid))).ToHttp());
+        auto.MapPost("/{rid:guid}/stop", async (Guid rid, ISender s) =>
+            (await s.Send(new StopAutoLearnCommand(rid))).ToHttp());
+        // Applies the sections' stored proposals in order (default: every section with one; or one area, or a list).
+        auto.MapPost("/{rid:guid}/apply", async (Guid rid, [FromBody] ApplyAutoLearnBody? body, ISender s) =>
+            (await s.Send(new ApplyAutoLearnCommand(rid, body?.SectionIds, body?.Area))).ToHttp());
+        // The run's recordings stay.
+        auto.MapDelete("/{rid:guid}", async (Guid rid, ISender s) =>
+            (await s.Send(new DeleteAutoLearnRunCommand(rid))).ToHttp());
+
         var recs = app.MapGroup("/api/recordings").RequireAuthorization().WithTags("Recordings");
 
         recs.MapGet("/{rid:guid}", async (Guid rid, ISender s) =>
@@ -343,6 +366,9 @@ public static class Endpoints
 
         recs.MapGet("/{rid:guid}/episodes", async (Guid rid, ISender s) =>
             (await s.Send(new GetRecordingEpisodesQuery(rid))).ToHttp());
+
+        recs.MapGet("/{rid:guid}/proposal", async (Guid rid, ISender s) =>
+            (await s.Send(new GetRecordingProposalQuery(rid))).ToHttp());
 
         recs.MapPost("/{rid:guid}/analyze", async (Guid rid, ISender s) =>
             (await s.Send(new AnalyzeRecordingCommand(rid))).ToHttp());
@@ -375,6 +401,13 @@ public static class Endpoints
             (Guid rid, IExecutionRegistry registry, HttpContext ctx, CancellationToken ct) =>
                 StreamRegistryAsync(rid, registry, ctx, ct, requireKnown: true))
             .WithTags("RoundTrips");
+
+        // Live auto-learn progress: `__MZ_AL__ {type, …}` lines (task-started,
+        // task-recording, agent, tool, finish, analysis, task-finished, run-finished).
+        app.MapGet("/api/autolearn/{rid:guid}/stream",
+            (Guid rid, IExecutionRegistry registry, HttpContext ctx, CancellationToken ct) =>
+                StreamRegistryAsync(rid, registry, ctx, ct, requireKnown: true))
+            .WithTags("AutoLearn");
 
         app.MapGet("/api/recordings/{rid:guid}/stream",
             (Guid rid, IExecutionRegistry registry, HttpContext ctx, CancellationToken ct) =>
@@ -432,6 +465,8 @@ public static class Endpoints
     public record StartRecordingBody(string? Label, string? Intent, IReadOnlyList<string>? AllowedOrigins, bool? CaptureBodies, bool? MaskAllInputs,
         bool? CaptureScreenshots = null);
     public record ApplyRecordingBody(IReadOnlyList<string>? AcceptedSelectors, bool? EnrichExisting, bool? ApplyFlows, bool? ReplaceLearned);
+    public record StartAutoLearnBody(int? Minutes, string? Focus, bool? AcceptRisk, IReadOnlyList<string>? AllowedOrigins);
+    public record ApplyAutoLearnBody(IReadOnlyList<Guid>? SectionIds, string? Area);
     public record AnalyzeRecordingsBody(IReadOnlyList<Guid>? RecordingIds, bool? Fresh);
     public record UpdateRecordingBody(string? Label, bool? UseForGrounding, string? Intent);
     public record FixFunctionBody(
