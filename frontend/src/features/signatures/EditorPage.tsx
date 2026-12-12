@@ -13,6 +13,7 @@ import { Icon } from "@/shared/icons/Icon";
 import { useSignature, useSaveSignature, useReanalyzeInteractive } from "./api";
 import type { SignatureElementDto } from "@/shared/api/types";
 import { ApiError } from "@/shared/api/client";
+import { ModeSwitch } from "./WizardBar";
 import { useStepNavigator } from "@/shared/components/useStepNavigator";
 import { DependenciesPanel } from "./DependenciesPanel";
 
@@ -130,7 +131,10 @@ export function EditorPage() {
           overflow: "hidden",
         }}
       >
-        <StepIndicator step={2} onStepClick={onStepClick} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+          <StepIndicator step={2} onStepClick={onStepClick} />
+          {signature && <ModeSwitch sig={signature} step={2} />}
+        </div>
         <div
           style={{
             display: "grid",

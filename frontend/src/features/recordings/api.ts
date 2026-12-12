@@ -45,15 +45,20 @@ export const recordingsApi = {
   update: (id: string, body: { label?: string; useForGrounding?: boolean; intent?: string }) =>
     api.patch<RecordingDto>(`/api/recordings/${id}`, body),
   remove: (id: string) => api.del<void>(`/api/recordings/${id}`),
+  /** AutoPilot: learn from a recording again after it could not be learned from. */
+  learn: (id: string) => api.post<RecordingDto>(`/api/recordings/${id}/learn`, {}),
 };
 
 const listKey = (sigId: string | undefined) => ["recordings", sigId];
 
-export function useRecordings(sigId: string | undefined) {
+/** With `pollWhileLearning` (AutoPilot), the list refreshes while a recording is being learned from. */
+export function useRecordings(sigId: string | undefined, opts?: { pollWhileLearning?: boolean }) {
   return useQuery({
     queryKey: listKey(sigId),
     queryFn: () => recordingsApi.list(sigId!),
     enabled: !!sigId,
+    refetchInterval: (q) =>
+      opts?.pollWhileLearning && (q.state.data ?? []).some(shouldPoll) ? 3000 : false,
   });
 }
 
@@ -120,4 +125,39 @@ export function useUpdateRecording(sigId: string | undefined) {
 export function useDeleteRecording(sigId: string | undefined) {
   const invalidate = useInvalidateList(sigId);
   return useMutation({ mutationFn: recordingsApi.remove, onSuccess: invalidate });
+}
+
+/** AutoPilot: learn from a recording again. */
+export function useRetryLearn(sigId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => recordingsApi.learn(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: listKey(sigId) }),
+  });
+}
+
+/** Where an AutoPilot recording stands, in plain words. */
+export type LearnState = "recording" | "learning" | "waiting" | "learned" | "failed" | "empty" | "unfinished";
+
+export function learnState(r: RecordingDto): LearnState {
+  if (r.status === "Recording" || r.status === "Stopping") return "recording";
+  if (r.status !== "Completed") return "unfinished";
+  if (r.appliedAt) return "learned";
+  if (r.learnError) return "failed";
+  // A "learn automatically" section is applied by its run, not one by one.
+  if (r.autoLearnSectionId) return "unfinished";
+  // As AutoPilotLearning.NeedsLearning: no actions or no steps built from them, nothing to learn.
+  if (r.actionCount === 0 || !r.hasEpisodes) return "empty";
+  // The server says whether it is learning now; otherwise it waits (it just ended, or
+  // learning stopped without a reason saved) and the author can start it.
+  return r.learning ? "learning" : "waiting";
+}
+
+/** A recording that ended this recently and waits is about to be learned from: keep checking. */
+const JUST_ENDED_MS = 2 * 60_000;
+
+function shouldPoll(r: RecordingDto): boolean {
+  const s = learnState(r);
+  if (s === "learning") return true;
+  return s === "waiting" && !!r.endedAt && Date.now() - Date.parse(r.endedAt) < JUST_ENDED_MS;
 }

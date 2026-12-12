@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
+import { humanName } from "./humanName";
 import { useNavigate, useParams } from "react-router-dom";
 import Editor from "@monaco-editor/react";
-import { ScreenShell, StepIndicator, BtnPrimary, BtnGhost, Pill } from "@/shared/components/Primitives";
+import { ScreenShell, BtnPrimary, BtnGhost, Pill } from "@/shared/components/Primitives";
 import { TopBar } from "@/shared/components/TopBar";
-import { useStepNavigator } from "@/shared/components/useStepNavigator";
-import { useSignature } from "./api";
+import { isAutoPilot, useSignature } from "./api";
+import { WizardBar } from "./WizardBar";
 import {
   useSignatureFunctions,
   useGenerateFunctions,
@@ -48,7 +49,7 @@ export function FunctionsPage() {
   const [testing, setTesting] = useState<SignatureFunctionDto | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  const navigator = useStepNavigator(id ? { mode: "signature", signatureId: id } : null);
+  const auto = isAutoPilot(sig.data);
 
   // Split the catalogue into the two panes. Sort by order (server sends
   // them ordered already, but paranoia is cheap).
@@ -91,8 +92,21 @@ export function FunctionsPage() {
       */}
       <div className="mz-scroll" style={{ flex: 1, overflow: "auto" }}>
         <div style={{ padding: "40px 48px 80px", maxWidth: 1200, margin: "0 auto" }}>
-        <StepIndicator step={6} onStepClick={navigator} />
+        <WizardBar sig={sig.data} step={6} />
 
+        {auto ? (
+          <div style={{ marginTop: 32, display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 24 }}>
+            <div>
+              <div className="mz-eyebrow">FUNCTIONS</div>
+              <div style={{ fontSize: 22, fontWeight: 500, marginTop: 6 }}>What Mazda can do in {sig.data?.name ?? "…"}</div>
+              <div style={{ fontSize: 13, color: "var(--text-3)", marginTop: 6, maxWidth: 680, lineHeight: 1.5 }}>
+                Mazda built these from your recordings. When you ask for something on the Run page, it reads what is on
+                the page and chains these together. Validate checks each one on your app and fixes what does not work.
+              </div>
+            </div>
+            <BtnGhost onClick={() => navigate(`/signatures/${id}/learn`)}>← Teach it more</BtnGhost>
+          </div>
+        ) : (
         <div style={{ marginTop: 32, display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
           <div>
             <div style={{ fontSize: 11, fontFamily: "var(--f-mono)", color: "var(--text-3)", letterSpacing: "0.05em" }}>
@@ -115,6 +129,7 @@ export function FunctionsPage() {
             </BtnPrimary>
           </div>
         </div>
+        )}
 
         {err && (
           <div style={{ marginTop: 20 }}>
@@ -134,24 +149,43 @@ export function FunctionsPage() {
               fontSize: 13,
             }}
           >
-            No functions yet. Click <b>Generate catalogue</b> to have the LLM propose one from the
-            signature's elements + relationships + user flows.
+            {auto ? (
+              <>
+                No functions yet. Go to <b>Learn</b>, record a task or two in your app, then press{" "}
+                <b>Build functions</b>.
+              </>
+            ) : (
+              <>
+                No functions yet. Click <b>Generate catalogue</b> to have the LLM propose one from the
+                signature's elements + relationships + user flows.
+              </>
+            )}
           </div>
         )}
 
         <FunctionPane
-          title="State functions"
-          badge="reader"
-          subtitle="Run automatically during gatherInformation. Return structured data the planner reads."
+          title={auto ? "Reads" : "State functions"}
+          badge={auto ? "" : "reader"}
+          subtitle={
+            auto
+              ? "What Mazda looks at on the page before it decides what to do."
+              : "Run automatically during gatherInformation. Return structured data the planner reads."
+          }
+          plain={auto}
           list={states}
           onEdit={setEditing}
           onDelete={onDelete}
           onTest={setTesting}
         />
         <FunctionPane
-          title="Action functions"
-          badge="mutator"
-          subtitle="Building blocks the planner sequences into a plan. One function call per plan step."
+          title={auto ? "Does" : "Action functions"}
+          badge={auto ? "" : "mutator"}
+          subtitle={
+            auto
+              ? "The steps Mazda can take on the page. It chains them to do what you ask."
+              : "Building blocks the planner sequences into a plan. One function call per plan step."
+          }
+          plain={auto}
           list={actions}
           onEdit={setEditing}
           onDelete={onDelete}
@@ -192,11 +226,13 @@ function FunctionPane({
   onEdit,
   onDelete,
   onTest,
+  plain,
 }: {
   title: string;
   badge: string;
   subtitle: string;
   list: SignatureFunctionDto[];
+  plain?: boolean;
   onEdit: (fn: SignatureFunctionDto) => void;
   onDelete: (fn: SignatureFunctionDto) => void;
   onTest: (fn: SignatureFunctionDto) => void;
@@ -205,7 +241,7 @@ function FunctionPane({
     <div style={{ marginTop: 32 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
         <div style={{ fontSize: 13, fontWeight: 500, color: "var(--text-1)" }}>{title}</div>
-        <Pill tone="neutral">{badge}</Pill>
+        {badge && <Pill tone="neutral">{badge}</Pill>}
         <div style={{ fontSize: 11, fontFamily: "var(--f-mono)", color: "var(--text-3)" }}>
           {list.length}
         </div>
@@ -220,6 +256,7 @@ function FunctionPane({
             onEdit={() => onEdit(fn)}
             onDelete={() => onDelete(fn)}
             onTest={() => onTest(fn)}
+            plain={plain}
           />
         ))}
         {list.length === 0 && (
@@ -232,7 +269,7 @@ function FunctionPane({
               borderRadius: 10,
             }}
           >
-            No {title.toLowerCase()} yet.
+            {plain ? "None yet." : `No ${title.toLowerCase()} yet.`}
           </div>
         )}
       </div>
@@ -245,15 +282,19 @@ function FunctionRow({
   onEdit,
   onDelete,
   onTest,
+  plain,
 }: {
   fn: SignatureFunctionDto;
   onEdit: () => void;
   onDelete: () => void;
   onTest: () => void;
+  plain?: boolean;
 }) {
   // Extract parameter names + types from the schema for a one-line preview
   // — spares the user from opening the editor to see the signature.
+  // Before the plain return: hooks must run the same way whether or not the row is plain.
   const paramList = useMemo(() => extractParamPreview(fn.parametersJsonSchema), [fn.parametersJsonSchema]);
+  if (plain) return <PlainFunctionRow fn={fn} onDelete={onDelete} />;
   return (
     <div
       style={{
@@ -502,6 +543,62 @@ function SchemaEditor({
           options={{ minimap: { enabled: false }, fontSize: 12, tabSize: 2 }}
         />
       </div>
+    </div>
+  );
+}
+
+// ── AutoPilot: a function in plain words ─────────────────────────────
+
+export { humanName };
+
+/** The function's last validation, as a pill a non-developer reads at a glance. */
+export function verdictPill(fn: SignatureFunctionDto): { tone: "ok" | "warn" | "err" | "neutral"; text: string; title: string } {
+  const v = fn.lastValidation;
+  if (!v) return { tone: "neutral", text: "Not checked yet", title: "Validate checks it on your app." };
+  if (v.undone) return { tone: "neutral", text: "Fix undone", title: "You undid the fix validation made. Validate it again." };
+  if (v.changedSince) return { tone: "warn", text: "Changed since its check", title: "Validate it again." };
+  switch (v.verdict) {
+    case "Works":
+      return { tone: "ok", text: "Works", title: v.summary };
+    case "Fixed":
+      return { tone: "ok", text: "Fixed and works", title: v.summary };
+    case "Broken":
+      return { tone: "err", text: "Doesn't work", title: v.problem || v.summary };
+    default:
+      return { tone: "warn", text: "Couldn't check", title: v.problem || v.summary };
+  }
+}
+
+function PlainFunctionRow({ fn, onDelete }: { fn: SignatureFunctionDto; onDelete: () => void }) {
+  const pill = verdictPill(fn);
+  const v = fn.lastValidation;
+  const why = v && !v.undone && !v.changedSince && (v.verdict === "Broken" || v.verdict === "Skipped") ? v.problem : "";
+  return (
+    <div
+      style={{
+        display: "grid",
+        gridTemplateColumns: "1fr auto",
+        gap: 16,
+        alignItems: "center",
+        padding: "12px 14px",
+        borderRadius: 10,
+        background: "var(--glass-1)",
+        border: "1px solid var(--glass-stroke-2)",
+      }}
+    >
+      <div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 13.5, color: "var(--text-1)", fontWeight: 500 }}>{humanName(fn.name)}</span>
+          <span title={pill.title}>
+            <Pill tone={pill.tone}>{pill.text}</Pill>
+          </span>
+        </div>
+        {fn.description && (
+          <div style={{ fontSize: 12, color: "var(--text-3)", marginTop: 4, lineHeight: 1.5 }}>{fn.description}</div>
+        )}
+        {why && <div style={{ fontSize: 12, color: "#f0a89e", marginTop: 4, lineHeight: 1.5 }}>{why}</div>}
+      </div>
+      <BtnGhost onClick={onDelete}>Delete</BtnGhost>
     </div>
   );
 }

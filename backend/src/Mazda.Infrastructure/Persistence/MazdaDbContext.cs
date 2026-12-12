@@ -319,6 +319,7 @@ internal class SignatureConfig : IEntityTypeConfiguration<Signature>
         b.Property(x => x.HumanDescription).HasColumnName("human_description").HasMaxLength(50_000);
         b.Property(x => x.UserFlowsJson).HasColumnName("user_flows").HasMaxLength(200_000);
         b.Property(x => x.RelationshipsJson).HasColumnName("relationships_json").HasMaxLength(500_000);
+        b.Property(x => x.Mode).HasColumnName("mode").HasMaxLength(20);
         b.HasIndex(x => new { x.OwnerId, x.Name });
         b.HasMany(x => x.Elements).WithOne()
          .HasForeignKey(e => e.SignatureId).OnDelete(DeleteBehavior.Cascade);
@@ -500,6 +501,7 @@ internal class RecordingSessionConfig : IEntityTypeConfiguration<RecordingSessio
         b.Property(x => x.AppliedAt).HasColumnName("applied_at");
         b.Property(x => x.UseForGrounding).HasColumnName("use_for_grounding");
         b.Property(x => x.AutoLearnSectionId).HasColumnName("autolearn_section_id");
+        b.Property(x => x.LearnError).HasColumnName("learn_error");
         b.Ignore(x => x.IsActive);
         // Deleting the signature deletes its recordings (and, via the events
         // FK, their raw events).

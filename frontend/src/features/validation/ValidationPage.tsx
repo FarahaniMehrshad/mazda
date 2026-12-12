@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { DiffEditor } from "@monaco-editor/react";
-import { ScreenShell, StepIndicator, BtnPrimary, BtnGhost, Pill } from "@/shared/components/Primitives";
+import { ScreenShell, BtnPrimary, BtnGhost, Pill } from "@/shared/components/Primitives";
 import { TopBar } from "@/shared/components/TopBar";
 import { Select } from "@/shared/components/Select";
-import { useStepNavigator } from "@/shared/components/useStepNavigator";
 import { ApiError } from "@/shared/api/client";
 import type {
   FunctionValidationDto,
@@ -12,11 +11,15 @@ import type {
   SignatureFunctionDto,
   ValidationRunDto,
 } from "@/shared/api/types";
-import { useSignature } from "@/features/signatures/api";
+import { isAutoPilot, useSignature } from "@/features/signatures/api";
+import { WizardBar } from "@/features/signatures/WizardBar";
+import { humanName } from "@/features/signatures/FunctionsPage";
 import { useSignatureFunctions } from "@/features/signatures/functionsApi";
 import { useCdpStatus } from "@/features/cdp/cdpApi";
 import { Field, Toggle, inputStyle } from "@/features/recordings/LearnPage";
 import { fmtUsd } from "@/features/usage/api";
+import { formatElapsed } from "@/shared/components/LlmActivityBar";
+import { emptyProgress, foldProgress, REQUIRED_PASSES, type PlainProgress, type StepTone } from "./plainProgress";
 import {
   useRefreshValidations,
   useRevertValidationFix,
@@ -42,7 +45,7 @@ export function ValidationPage() {
   const fns = useSignatureFunctions(id);
   const runs = useValidations(id);
   const cdp = useCdpStatus();
-  const navigator = useStepNavigator(id ? { mode: "signature", signatureId: id } : null);
+  const auto = isAutoPilot(sig.data);
 
   const list = runs.data ?? [];
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -64,20 +67,24 @@ export function ValidationPage() {
       <TopBar />
       <div className="mz-scroll" style={{ flex: 1, overflow: "auto" }}>
         <div style={{ padding: "40px 48px 80px", maxWidth: 1200, margin: "0 auto" }}>
-          <StepIndicator step={7} onStepClick={navigator} />
+          <WizardBar sig={sig.data} step={7} />
 
           <div style={{ marginTop: 32, display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 20 }}>
             <div>
               <div style={{ fontSize: 11, fontFamily: "var(--f-mono)", color: "var(--text-3)", letterSpacing: "0.05em" }}>
-                STEP 07 · VALIDATE
+                {auto ? "VALIDATE" : "STEP 07 · VALIDATE"}
               </div>
               <div style={{ fontSize: 22, fontWeight: 500, marginTop: 6 }}>
-                {sig.data?.name ?? "…"}: check each function on the page
+                {auto ? `Check that each function works on ${sig.data?.name ?? "…"}` : `${sig.data?.name ?? "…"}: check each function on the page`}
               </div>
               <div style={{ fontSize: 13, color: "var(--text-3)", marginTop: 6, maxWidth: 720, lineHeight: 1.55 }}>
-                An agent runs every function on its own in your attached tab and checks that it really did its job. When it
+                {auto
+                  ? "Mazda tries every function on your app and checks that it really did its job. When one does not work, " +
+                    "Mazda fixes it and tries again. You can undo any fix."
+                  : null}
+                {!auto && <>An agent runs every function on its own in your attached tab and checks that it really did its job. When it
                 did not, the agent fixes the body and runs it again. A function counts as working only after two passing runs
-                of its final body, with different arguments when it takes any.
+                of its final body, with different arguments when it takes any.</>}
               </div>
             </div>
             <div style={{ display: "flex", gap: 10 }}>
@@ -121,6 +128,7 @@ export function ValidationPage() {
                 functions={fns.data ?? []}
                 attached={attached}
                 attachedOrigin={attachedOrigin.startsWith("http") ? attachedOrigin : ""}
+                plain={auto}
                 onStarted={(r) => {
                   setCreating(false);
                   setSelectedId(r.id);
@@ -128,7 +136,7 @@ export function ValidationPage() {
                 onCancel={list.length > 0 ? () => setCreating(false) : undefined}
               />
             ) : (
-              <RunView key={run.id} sigId={id!} run={run} />
+              <RunView key={run.id} sigId={id!} run={run} plain={auto} />
             )}
           </div>
         </div>
@@ -149,6 +157,7 @@ function SetupCard({
   attachedOrigin,
   onStarted,
   onCancel,
+  plain,
 }: {
   sigId: string;
   functions: SignatureFunctionDto[];
@@ -156,6 +165,7 @@ function SetupCard({
   attachedOrigin: string;
   onStarted: (run: ValidationRunDto) => void;
   onCancel?: () => void;
+  plain?: boolean;
 }) {
   const start = useStartValidation(sigId);
   const ordered = useMemo(
@@ -194,7 +204,8 @@ function SetupCard({
         functionIds: all ? undefined : [...chosen],
         hint: hint.trim() || undefined,
         acceptRisk: accepted,
-        allowedOrigins: origins
+        // AutoPilot hides the field: use the attached tab's site as it is now, not as it was when the page opened.
+        allowedOrigins: (plain && attachedOrigin ? attachedOrigin : origins)
           .split(/[\s,]+/)
           .map((s) => s.trim())
           .filter(Boolean),
@@ -208,7 +219,9 @@ function SetupCard({
   if (functions.length === 0)
     return (
       <div style={{ padding: 24, border: "1px dashed var(--glass-stroke-2)", borderRadius: 12, color: "var(--text-3)", fontSize: 13 }}>
-        This signature has no functions yet. Generate the catalogue on the Functions step first.
+        {plain
+          ? "There are no functions yet. Build them on the Learn step first."
+          : "This signature has no functions yet. Generate the catalogue on the Functions step first."}
       </div>
     );
 
@@ -216,8 +229,10 @@ function SetupCard({
     <div className="mz-glass" style={{ padding: 20, display: "flex", flexDirection: "column", gap: 16, maxWidth: 820 }}>
       <div className="mz-eyebrow">VALIDATE FUNCTIONS</div>
       <div style={{ fontSize: 13, color: "var(--text-3)", lineHeight: 1.55 }}>
-        Open the app these functions belong to in your attached tab, signed in. State functions go first, so the agent knows
-        what is on the page when it tests the actions. Each function gets a few minutes.
+        {plain
+          ? "Open your app in the attached Chrome tab, signed in. Each function takes a few minutes."
+          : "Open the app these functions belong to in your attached tab, signed in. State functions go first, so the agent knows " +
+            "what is on the page when it tests the actions. Each function gets a few minutes."}
       </div>
 
       <div style={warnBox}>
@@ -227,7 +242,10 @@ function SetupCard({
             Action functions create, change and <b>delete</b> things, as they would at runtime. The agent also clicks and
             types to get the page ready for each one.
           </li>
-          <li>Confirmation dialogs are accepted. Mazda only keeps the tab on the sites below.</li>
+          <li>
+            Confirmation dialogs are accepted.{" "}
+            {plain ? "Mazda only keeps the tab on your app's site." : "Mazda only keeps the tab on the sites below."}
+          </li>
           <li>
             Mazda brings the app's tab to the front while it works: Chrome draws nothing for a tab behind another one. To
             watch this page at the same time, move the app's tab to its own window.
@@ -248,17 +266,27 @@ function SetupCard({
           {ordered.map((f) => (
             <label
               key={f.id}
-              style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12.5, cursor: "pointer", fontFamily: "var(--f-mono)" }}
+              style={{
+                display: "flex",
+                gap: 8,
+                alignItems: "center",
+                fontSize: 12.5,
+                cursor: "pointer",
+                fontFamily: plain ? "var(--f-sans)" : "var(--f-mono)",
+              }}
             >
               <input type="checkbox" checked={chosen.has(f.id)} onChange={() => toggle(f.id)} />
-              <span>{f.name}</span>
-              <span style={{ color: "var(--text-4)", fontSize: 11 }}>{f.kind}</span>
+              <span>{plain ? humanName(f.name) : f.name}</span>
+              {!plain && <span style={{ color: "var(--text-4)", fontSize: 11 }}>{f.kind}</span>}
             </label>
           ))}
         </div>
       </Field>
 
-      <Field label="Note for the agent (optional)" hint="Anything it should know: test data to use, a page to start from, what to leave alone.">
+      <Field
+        label={plain ? "Anything Mazda should know? (optional)" : "Note for the agent (optional)"}
+        hint="Test data to use, a page to start from, what to leave alone."
+      >
         <textarea
           value={hint}
           onChange={(e) => setHint(e.target.value)}
@@ -268,9 +296,11 @@ function SetupCard({
           style={{ ...inputStyle, fontFamily: "var(--f-sans)", resize: "vertical", minHeight: 84 }}
         />
       </Field>
-      <Field label="The app's sites" hint="Mazda never follows links away from these (space or comma separated).">
-        <input value={origins} onChange={(e) => setOrigins(e.target.value)} style={inputStyle} />
-      </Field>
+      {!plain && (
+        <Field label="The app's sites" hint="Mazda never follows links away from these (space or comma separated).">
+          <input value={origins} onChange={(e) => setOrigins(e.target.value)} style={inputStyle} />
+        </Field>
+      )}
 
       {!attached && <Pill tone="warn">Attach a tab from the browser chip in the top bar first.</Pill>}
       {err && <Pill tone="err">{err}</Pill>}
@@ -317,14 +347,27 @@ const VERDICT_LABEL: Record<FunctionVerdict, string> = {
   NotReached: "not reached",
 };
 
-function RunView({ sigId, run }: { sigId: string; run: ValidationRunDto }) {
+const PLAIN_VERDICT: Record<FunctionVerdict, string> = {
+  Pending: "waiting",
+  Running: "checking…",
+  Works: "works",
+  Fixed: "fixed, works now",
+  Broken: "doesn't work",
+  Skipped: "couldn't check",
+  NotReached: "not finished",
+};
+
+function RunView({ sigId, run, plain }: { sigId: string; run: ValidationRunDto; plain?: boolean }) {
   const stop = useStopValidation(sigId);
   const revert = useRevertValidationFix(sigId);
   const refresh = useRefreshValidations(sigId);
   const [lines, setLines] = useState<FeedLine[]>([]);
+  // AutoPilot's plain account of the same feed: what Mazda is doing now, and the steps so far.
+  const [progress, setProgress] = useState<PlainProgress>(emptyProgress);
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const live = run.live && run.status === "Running";
+  const checking = live ? run.functions.find((f) => f.verdict === "Running") ?? null : null;
 
   useEffect(() => {
     if (!live) return;
@@ -350,6 +393,9 @@ function RunView({ sigId, run }: { sigId: string; run: ValidationRunDto }) {
       const key = `${e.at}|${e.type}|${e.text ?? e.args ?? e.function ?? e.name ?? ""}`;
       if (seen.has(key)) return;
       seen.add(key);
+      // The server's time, so a reconnect's backlog keeps the real timings.
+      const at = Number.isFinite(Date.parse(e.at)) ? Math.min(Date.parse(e.at), Date.now()) : Date.now();
+      setProgress((p) => foldProgress(p, e, key, at));
       switch (e.type) {
         case "function-started":
           add({ key, kind: "function", ok: true, text: `${e.name} (${e.kind})` });
@@ -422,7 +468,7 @@ function RunView({ sigId, run }: { sigId: string; run: ValidationRunDto }) {
           {run.status === "Running" ? "validating" : run.status.toLowerCase()}
         </Pill>
         <span style={{ fontSize: 13 }}>{summaryLine(run.functions)}</span>
-        {run.costUsd > 0 && <Pill>agent {fmtUsd(run.costUsd)}</Pill>}
+        {!plain && run.costUsd > 0 && <Pill>agent {fmtUsd(run.costUsd)}</Pill>}
         <span style={{ flex: 1 }} />
         {live && (
           <BtnGhost onClick={onStop} disabled={stop.isPending}>
@@ -432,15 +478,16 @@ function RunView({ sigId, run }: { sigId: string; run: ValidationRunDto }) {
       </div>
       {run.error && <Pill tone="err">{run.error}</Pill>}
       {err && <Pill tone="err">{err}</Pill>}
+      {plain && live && <PlainNow run={run} checking={checking} progress={progress} />}
 
       <div className="mz-glass" style={{ padding: 0, overflow: "hidden" }}>
         {run.functions.map((f) => (
           <div key={f.id} style={rowStyle}>
             <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-              <Pill tone={VERDICT_TONE[f.verdict]}>{f.undone ? "fix undone" : VERDICT_LABEL[f.verdict]}</Pill>
-              <span style={{ fontFamily: "var(--f-mono)", fontSize: 13 }}>{f.name}</span>
-              <span style={{ fontSize: 11, color: "var(--text-4)" }}>{f.kind}</span>
-              {f.runs > 0 && (
+              <Pill tone={VERDICT_TONE[f.verdict]}>{f.undone ? "fix undone" : (plain ? PLAIN_VERDICT : VERDICT_LABEL)[f.verdict]}</Pill>
+              <span style={{ fontFamily: plain ? "var(--f-sans)" : "var(--f-mono)", fontSize: 13 }}>{plain ? humanName(f.name) : f.name}</span>
+              {!plain && <span style={{ fontSize: 11, color: "var(--text-4)" }}>{f.kind}</span>}
+              {!plain && f.runs > 0 && (
                 <span style={{ fontSize: 11, color: "var(--text-3)" }}>
                   {f.runs} run{f.runs === 1 ? "" : "s"}
                   {f.verdict === "Works" || f.verdict === "Fixed" ? ` · ${f.passingRuns} passing` : ""}
@@ -449,7 +496,9 @@ function RunView({ sigId, run }: { sigId: string; run: ValidationRunDto }) {
               <span style={{ flex: 1 }} />
               {f.verdict === "Fixed" && (
                 <>
-                  <BtnGhost onClick={() => setOpen(open === f.id ? null : f.id)}>{open === f.id ? "Hide change" : "Show change"}</BtnGhost>
+                  {!plain && (
+                    <BtnGhost onClick={() => setOpen(open === f.id ? null : f.id)}>{open === f.id ? "Hide change" : "Show change"}</BtnGhost>
+                  )}
                   {!f.undone && (
                     <BtnGhost onClick={() => onUndo(f)} disabled={run.live || revert.isPending}>
                       Undo fix
@@ -481,7 +530,7 @@ function RunView({ sigId, run }: { sigId: string; run: ValidationRunDto }) {
         ))}
       </div>
 
-      {lines.length > 0 && (
+      {!plain && lines.length > 0 && (
         <div className="mz-glass" style={{ padding: 0, maxHeight: 360, overflow: "auto" }}>
           <div className="mz-eyebrow" style={{ padding: "10px 16px" }}>
             WHAT THE AGENT DOES
@@ -500,6 +549,106 @@ function RunView({ sigId, run }: { sigId: string; run: ValidationRunDto }) {
               {l.text}
             </div>
           ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── AutoPilot: what validation is doing, in plain words ───────────────
+
+const STEP_MARK: Record<StepTone, [mark: string, color: string]> = {
+  ok: ["✓", "var(--ok)"],
+  err: ["✗", "#f1b4a8"],
+  fix: ["✎", "#f1d18a"],
+  warn: ["!", "#f1d18a"],
+  info: ["·", "var(--text-3)"],
+};
+
+/** Per function, the agent gives up after this long (ValidationEngine.PerFunction). */
+const PER_FUNCTION_MINUTES = 8;
+
+function PlainNow({ run, checking, progress }: { run: ValidationRunDto; checking: FunctionValidationDto | null; progress: PlainProgress }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  // The feed names the function it started; the run's rows may lag a poll behind.
+  const current = progress.fn ? run.functions.find((f) => f.name === progress.fn) ?? checking : checking;
+  const index = current ? run.functions.indexOf(current) + 1 : 0;
+  const fnSince = progress.fn && current?.name === progress.fn ? progress.fnSince : current?.startedAt ? Date.parse(current.startedAt) : null;
+  const doing = current && progress.fn === current.name ? progress.now : null;
+  const doingFor = doing && progress.nowSince ? (now - progress.nowSince) / 1000 : 0;
+  const steps = current && progress.fn === current.name ? progress.steps : [];
+  const slowThought = doing === "Thinking about the next step" && doingFor >= 30;
+
+  return (
+    <div className="mz-glass" style={{ padding: 16, display: "grid", gap: 12 }}>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 14, fontWeight: 600, color: "var(--text-1)" }}>
+          {current ? `Checking «${humanName(current.name)}»` : "Getting ready to check your functions"}
+        </span>
+        {current && (
+          <span style={{ fontSize: 12, color: "var(--text-3)" }}>
+            {index} of {run.functions.length}
+            {fnSince ? ` · ${formatElapsed((now - fnSince) / 1000)} so far (up to ${PER_FUNCTION_MINUTES} min)` : ""}
+          </span>
+        )}
+      </div>
+
+      <div style={{ display: "grid", gap: 6 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span className="mz-dot mz-thinking-dot" style={{ background: "var(--accent, #ea7028)", boxShadow: "0 0 8px var(--accent, #ea7028)" }} />
+          <span style={{ fontSize: 13, color: "var(--text-1)", flex: 1 }}>
+            {doing ? `${doing}…` : current ? "Starting…" : "Opening the app's tab and checking it is ready…"}
+          </span>
+          {doing && doingFor >= 3 && (
+            <span style={{ fontSize: 11.5, color: "var(--text-3)", fontVariantNumeric: "tabular-nums" }}>{formatElapsed(doingFor)}</span>
+          )}
+        </div>
+        <div className="mz-indeterminate" aria-hidden />
+        {slowThought && (
+          <div style={{ fontSize: 11.5, color: "var(--text-3)" }}>
+            The AI is deciding what to try next. This can take a minute; Mazda is still working.
+          </div>
+        )}
+      </div>
+
+      {current && (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--text-3)" }}>
+          <span>Good tries</span>
+          {Array.from({ length: REQUIRED_PASSES }, (_, i) => (
+            <span
+              key={i}
+              style={{
+                width: 10, height: 10, borderRadius: 999,
+                border: "1px solid var(--glass-stroke-2)",
+                background: i < progress.passes && progress.fn === current.name ? "var(--ok)" : "transparent",
+              }}
+            />
+          ))}
+          <span>
+            {REQUIRED_PASSES} in a row are needed before Mazda says it works.
+          </span>
+        </div>
+      )}
+
+      {steps.length > 0 && (
+        <div style={{ display: "grid", gap: 4, borderTop: "1px solid var(--glass-stroke)", paddingTop: 10 }}>
+          {steps.map((st) => {
+            const [mark, color] = STEP_MARK[st.tone];
+            return (
+              <div key={st.key} style={{ display: "flex", gap: 8, fontSize: 12.5, lineHeight: 1.5, color: st.tone === "info" ? "var(--text-2)" : "var(--text-1)" }}>
+                <span style={{ width: 12, color, textAlign: "center", flex: "0 0 auto" }}>{mark}</span>
+                <span>
+                  {st.text}
+                  {st.times > 1 && <span style={{ color: "var(--text-4)" }}> ×{st.times}</span>}
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

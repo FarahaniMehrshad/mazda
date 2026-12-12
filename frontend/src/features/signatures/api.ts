@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/shared/api/client";
-import type { SignatureDto, SignatureElementDto, SignatureDependencyDto } from "@/shared/api/types";
+import type { SignatureDto, SignatureElementDto, SignatureDependencyDto, SignatureMode } from "@/shared/api/types";
 
 export interface SaveSignatureInput {
   id?: string;
@@ -8,6 +8,8 @@ export interface SaveSignatureInput {
   source?: string;
   type?: string;
   elements: SignatureElementDto[];
+  /** Only read when creating. */
+  mode?: SignatureMode;
 }
 
 export const signatureApi = {
@@ -34,6 +36,7 @@ export const signatureApi = {
   // Context pane. Sent on its own so the element collection is untouched.
   updateDescription: (id: string, description: string) =>
     api.put<SignatureDto>(`/api/signatures/${id}/description`, { description }),
+  setMode: (id: string, mode: SignatureMode) => api.patch<SignatureDto>(`/api/signatures/${id}/mode`, { mode }),
   // ── Dependencies ──
   listDependencies: (id: string) =>
     api.get<SignatureDependencyDto[]>(`/api/signatures/${id}/dependencies`),
@@ -66,6 +69,23 @@ export function useSaveSignature() {
     onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ["signatures"] });
       qc.setQueryData(["signature", data.id], data);
+    },
+  });
+}
+
+/** True when the signature is in AutoPilot: Mazda's internals stay hidden. */
+export function isAutoPilot(sig: SignatureDto | undefined | null): boolean {
+  return sig?.mode === "AutoPilot";
+}
+
+export function useSetSignatureMode(id: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (mode: SignatureMode) => signatureApi.setMode(id!, mode),
+    onSuccess: (data) => {
+      qc.setQueryData(["signature", data.id], data);
+      qc.invalidateQueries({ queryKey: ["signatures"] });
+      qc.invalidateQueries({ queryKey: ["recordings", data.id] });
     },
   });
 }

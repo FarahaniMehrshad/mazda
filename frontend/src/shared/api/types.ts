@@ -47,7 +47,14 @@ export interface SignatureDto {
   dependencyIds: string[];
   /** False for signatures created without uploaded source (learn-by-watching only). */
   hasSourceCode?: boolean;
+  /**
+   * AutoPilot: only Learn, Functions, Validate and Run, in plain language, and
+   * recordings are learned from by themselves. Manual: every page, as before.
+   */
+  mode?: SignatureMode;
 }
+
+export type SignatureMode = "AutoPilot" | "Manual";
 
 export interface SignatureDependencyDto {
   id: string;
@@ -121,7 +128,8 @@ export interface RelationshipGraph {
 }
 
 /** Declined: the planner made no plan on purpose (failureReason says why); nothing ran. */
-export type GenerationStatus = "Pending" | "Generating" | "Ready" | "Failed" | "Declined";
+/** Stopped: the author stopped the planning (failureReason says so); nothing ran. */
+export type GenerationStatus = "Pending" | "Generating" | "Ready" | "Failed" | "Declined" | "Stopped";
 export type ExecutionStatus = "Idle" | "Running" | "Passed" | "FailedTest" | "Errored" | "Cancelled";
 
 export interface McpToolDto {
@@ -207,6 +215,19 @@ export interface SignatureFunctionDto {
   body: string;
   order: number;
   updatedAt: string;
+  /** The latest verdict validation gave this function; null when never checked. */
+  lastValidation?: LastValidationDto | null;
+}
+
+export interface LastValidationDto {
+  verdict: "Works" | "Fixed" | "Broken" | "Skipped";
+  summary: string;
+  problem: string;
+  at: string;
+  /** The author undid this fix: the body before it is back. */
+  undone: boolean;
+  /** The function changed after this check, so it may no longer hold. */
+  changedSince: boolean;
 }
 
 /**
@@ -414,6 +435,10 @@ export interface RecordingDto {
   useForGrounding: boolean;
   /** The "learn automatically" task this recording watched; null for the user's own recordings. */
   autoLearnSectionId?: string | null;
+  /** AutoPilot: why learning from it by itself did not work; empty otherwise. */
+  learnError?: string;
+  /** AutoPilot: Mazda is learning from it right now. */
+  learning?: boolean;
 }
 
 export interface RecordingEpisodesDto {

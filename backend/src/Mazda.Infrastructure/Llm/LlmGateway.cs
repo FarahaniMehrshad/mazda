@@ -79,7 +79,8 @@ public interface ILlmGateway
     Task<ILlmChat> ChatAsync(LlmTier tier, string purpose, CancellationToken ct = default);
 }
 
-public sealed class LlmGateway(ILlmSettingsStore store, IHttpClientFactory http, ILlmUsageRecorder usage, SubscriptionUsageMonitor usageMonitor) : ILlmGateway
+public sealed class LlmGateway(ILlmSettingsStore store, IHttpClientFactory http, ILlmUsageRecorder usage, SubscriptionUsageMonitor usageMonitor,
+    LlmActivity activity) : ILlmGateway
 {
     public async Task<ILlmChat> ChatAsync(LlmTier tier, string purpose, CancellationToken ct = default)
     {
@@ -88,7 +89,7 @@ public sealed class LlmGateway(ILlmSettingsStore store, IHttpClientFactory http,
         ILlmChat chat = s.IsCli
             ? new ClaudeBridgeChat(http.CreateClient(ClaudeBridgeChat.HttpClientName), s.ClaudeBridgeUrl, s.ClaudeBridgeToken, model, s.TimeoutSeconds, usageMonitor, s.Provider)
             : new OpenAiCompatibleChat(s.OpenAiBaseUrl, s.OpenAiApiKey, model, s.TimeoutSeconds);
-        return new MeteredChat(chat, purpose, s.Prices, usage);
+        return new MeteredChat(chat, purpose, s.Prices, usage, activity, s.TimeoutSeconds);
     }
 }
 
@@ -97,7 +98,8 @@ public sealed class LlmGateway(ILlmSettingsStore store, IHttpClientFactory http,
 /// <see cref="LlmUsageContext"/>) and one node on the current trace. Failed
 /// and cancelled calls are recorded too, with whatever usage is known.
 /// </summary>
-internal sealed class MeteredChat(ILlmChat inner, string purpose, IReadOnlyList<LlmPrice> prices, ILlmUsageRecorder recorder) : ILlmChat
+internal sealed class MeteredChat(ILlmChat inner, string purpose, IReadOnlyList<LlmPrice> prices, ILlmUsageRecorder recorder,
+    LlmActivity? activity = null, int timeoutSeconds = 0) : ILlmChat
 {
     public string Provider => inner.Provider;
     public string Model => inner.Model;
@@ -106,9 +108,12 @@ internal sealed class MeteredChat(ILlmChat inner, string purpose, IReadOnlyList<
     {
         var start = TraceRecorder.Now();
         var sw = Stopwatch.StartNew();
+        // Shown while it waits, so a long call does not look like a hang.
+        using var live = activity?.Start(purpose, Provider, Model, timeoutSeconds);
         try
         {
             var completion = await inner.CompleteChatSafeAsync(messages, options, ct);
+            live?.Succeeded(completion.Usage.OutputTokens);
             await RecordAsync(completion.Usage, start, sw.ElapsedMilliseconds, null);
             return completion;
         }

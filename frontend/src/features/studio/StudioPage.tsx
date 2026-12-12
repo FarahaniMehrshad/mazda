@@ -83,7 +83,7 @@ export function StudioPage() {
                 {signatures.slice(0, 5).map((s) => (
                   <div
                     key={s.id}
-                    onClick={() => navigate(`/signatures/${s.id}`)}
+                    onClick={() => navigate(s.mode === "AutoPilot" ? `/signatures/${s.id}/learn` : `/signatures/${s.id}`)}
                     className="mz-glass"
                     style={{
                       padding: 14,

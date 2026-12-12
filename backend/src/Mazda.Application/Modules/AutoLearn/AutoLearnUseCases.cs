@@ -261,7 +261,20 @@ public class ApplyAutoLearnHandler(IAutoLearnRepository runs, IServiceScopeFacto
     public async Task<Result<AutoLearnApplyResultDto>> Handle(ApplyAutoLearnCommand cmd, CancellationToken ct)
     {
         if (me.UserId is null) return Result.Failure<AutoLearnApplyResultDto>(Error.Validation("Not authenticated."));
-        var owner = me.UserId.Value;
+        return await AutoLearnApply.ApplyAsync(runs, scopes, me.UserId.Value, cmd, ct);
+    }
+}
+
+/// <summary>
+/// Applies a run's analyzed sections in order, each with the review dialog's
+/// default (every proposed element some recording used): for the Apply button,
+/// and by itself at the end of an AutoPilot signature's run.
+/// </summary>
+public static class AutoLearnApply
+{
+    public static async Task<Result<AutoLearnApplyResultDto>> ApplyAsync(
+        IAutoLearnRepository runs, IServiceScopeFactory scopes, Guid owner, ApplyAutoLearnCommand cmd, CancellationToken ct)
+    {
         var run = await runs.FindAsync(cmd.Id, owner, ct);
         if (run is null) return Result.Failure<AutoLearnApplyResultDto>(Error.NotFound("Auto-learn run"));
         var sections = (await runs.ListSectionsAsync(run.Id, ct))

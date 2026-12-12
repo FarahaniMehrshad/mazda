@@ -56,6 +56,11 @@ public class RecordingSession : Entity
     /// <summary>Last analyzer proposal (elements + flows), awaiting review / apply.</summary>
     public string ProposalJson { get; private set; } = string.Empty;
     public DateTime? AppliedAt { get; private set; }
+    /// <summary>
+    /// AutoPilot only: why learning from this recording by itself (analyze, then
+    /// apply) did not work. Empty while it has not been tried or when it worked.
+    /// </summary>
+    public string LearnError { get; private set; } = string.Empty;
     /// <summary>Feed this session's episodes to the function-catalogue generator.</summary>
     public bool UseForGrounding { get; private set; } = true;
     /// <summary>The "learn automatically" task this recording watched; null for a recording the user made.</summary>
@@ -147,7 +152,8 @@ public class RecordingSession : Entity
 
     public void SetProposal(string proposalJson) { ProposalJson = proposalJson ?? string.Empty; Touch(); }
 
-    public void MarkApplied() { AppliedAt = DateTime.UtcNow; Touch(); }
+    public void MarkApplied() { AppliedAt = DateTime.UtcNow; LearnError = string.Empty; Touch(); }
+    public void SetLearnError(string? reason) { LearnError = reason?.Trim() ?? string.Empty; Touch(); }
 }
 
 /// <summary>

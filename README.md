@@ -48,6 +48,8 @@ RUNTIME (per agent request)
                                                                        in real browser)
 ```
 
+**AutoPilot or Manual.** A new signature first asks how you want to build it. **AutoPilot** (recommended) is for people who do not read code: give the app a name, show Mazda how you use it (or let it try the app by itself), press **Build functions**, validate them, and say what you want done. Mazda learns from each recording as soon as it ends, and the pages show only Learn, Functions, Validate and Run, in plain words. **Manual** is every page described below, with elements, flows, code, JSON, logs and traces. You can switch either way at any time without losing anything.
+
 **Browser attachment:** Mazda executes against **your** Chrome via [Chrome DevTools Protocol (CDP)](https://chromedevtools.github.io/devtools-protocol/). Start Chrome with remote debugging, attach a tab in the TopBar CDP panel, and runs execute locally.
 
 **External agents:** An [MCP (Model Context Protocol)](https://modelcontextprotocol.io/) server at `/api/mcp` lets external LLM agents invoke Mazda tools.
@@ -363,6 +365,8 @@ User asks: *"mark buy-milk done and add buy-bread as high priority"*
 | 7. Validate | `/signatures/:id/validate` | An agent runs each function in the attached tab, checks what it did, and fixes the body |
 | 8. Run | `/signatures/:sigId/run` | gather → plan → execute against attached browser |
 
+These are Manual mode's steps. An AutoPilot signature shows four: Learn (`/signatures/:id/learn`), Functions, Validate and Run.
+
 Signatures can **embed other signatures** as dependencies; the effective context merges transitively at generation time.
 
 ---
@@ -576,7 +580,9 @@ All authenticated routes require `Authorization: Bearer <jwt>`. Full routing: [`
 | GET | `/api/generations/recent` | List recent runs |
 | GET | `/api/generations/{id}` | Get run (state, plan, result) |
 | POST | `/api/generations/plan` | Create run: gather state + LLM plan (sync) |
+| POST | `/api/generations/plan/stop?signature={id}` | Stop the planning in progress (the run becomes `Stopped`) |
 | POST | `/api/generations/{id}/execute` | Execute plan (async) |
+| POST | `/api/generations/{id}/stop` | Stop a run in the browser (execution becomes `Cancelled`) |
 | GET | `/api/generations/{id}/execution/stream` | SSE live step events |
 | GET | `/api/generations/{id}/forensics` | Page snapshot of the step that failed |
 | GET | `/api/generations/{id}/forensics/network` | Network log around the failure (`urlContains`, `step`, `failedOnly`) |

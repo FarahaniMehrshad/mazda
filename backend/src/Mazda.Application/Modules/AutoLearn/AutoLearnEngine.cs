@@ -247,6 +247,7 @@ public sealed class AutoLearnEngine(
             liveRun.Sections = null;
             // A failed run still analyzes what it recorded; a stopped one has cancelled the queue, which marks what is left.
             try { await analyses.DrainAsync(); } catch { /* each analysis saves its own state */ }
+            await ApplyForAutoPilotAsync(run);
 
             run.Finish(final, error);
             try { await uow.SaveChangesAsync(CancellationToken.None); } catch { /* the feed still tells the client */ }
@@ -255,6 +256,29 @@ public sealed class AutoLearnEngine(
             feed.Complete(runId, Done());
             _ = Task.Delay(FeedRetention).ContinueWith(_ => feed.Forget(runId), TaskScheduler.Default);
         }
+    }
+
+    /// <summary>
+    /// An AutoPilot signature has no review step: what the run learned is applied
+    /// as soon as its sections are analyzed (the Apply button's default).
+    /// </summary>
+    private async Task ApplyForAutoPilotAsync(AutoLearnRun run)
+    {
+        try
+        {
+            using var scope = scopes.CreateScope();
+            var sp = scope.ServiceProvider;
+            var sig = await sp.GetRequiredService<ISignatureRepository>().FindByIdAsync(run.SignatureId, run.OwnerId, CancellationToken.None);
+            if (sig is null || !sig.IsAutoPilot) return;
+            var result = await AutoLearnApply.ApplyAsync(sp.GetRequiredService<IAutoLearnRepository>(), scopes, run.OwnerId,
+                new ApplyAutoLearnCommand(run.Id, null, null), CancellationToken.None);
+            if (result.IsSuccess)
+                AutoLearnFeed.Write(feed, run.Id, "applied", new
+                {
+                    sections = result.Value.Applied, elements = result.Value.AddedElements, errors = result.Value.Errors,
+                });
+        }
+        catch { /* the sections keep their proposals; Manual mode can still apply them */ }
     }
 
     /// <summary>One agent turn: usually one section, from begin_section to end_section.</summary>

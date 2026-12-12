@@ -2,6 +2,21 @@ using Mazda.Domain.Common;
 
 namespace Mazda.Domain.Modules.Signatures;
 
+/// <summary>The two ways of working on a signature.</summary>
+public static class SignatureModes
+{
+    public const string AutoPilot = "AutoPilot";
+    public const string Manual = "Manual";
+
+    /// <summary>The canonical spelling of a mode, case ignored; null when unknown.</summary>
+    public static string? Parse(string? mode) => mode?.Trim().ToLowerInvariant() switch
+    {
+        "autopilot" => AutoPilot,
+        "manual" => Manual,
+        _ => null,
+    };
+}
+
 /// <summary>
 /// A Signature is Mazda's "lens" on a component — the JSON description
 /// of every interactive element with its CSS selector, type, and plain-English
@@ -32,6 +47,13 @@ public class Signature : Entity
     /// Generation pipelines feed it to the test LLM as additional grounding.
     /// </summary>
     public string RelationshipsJson { get; private set; } = string.Empty;
+    /// <summary>
+    /// How the author works on this signature: <see cref="SignatureModes.AutoPilot"/>
+    /// hides Mazda's internals (elements, flows, code, logs) and learns from each
+    /// recording by itself; <see cref="SignatureModes.Manual"/> shows everything.
+    /// Either can be switched to at any time; nothing is lost.
+    /// </summary>
+    public string Mode { get; private set; } = SignatureModes.Manual;
 
     private readonly List<SignatureElement> _elements = new();
     public IReadOnlyList<SignatureElement> Elements => _elements;
@@ -76,6 +98,13 @@ public class Signature : Entity
             HumanDescription = humanDescription?.Trim() ?? string.Empty
         };
     }
+
+    public void SetMode(string mode)
+    {
+        Mode = SignatureModes.Parse(mode) ?? throw new ArgumentException($"Unknown mode \"{mode}\".");
+        Touch();
+    }
+    public bool IsAutoPilot => Mode == SignatureModes.AutoPilot;
 
     public void Rename(string name) { Name = name.Trim(); Touch(); }
     public void SetSourceCode(string? code) { SourceCode = code ?? string.Empty; Touch(); }

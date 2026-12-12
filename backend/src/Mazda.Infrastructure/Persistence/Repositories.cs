@@ -283,6 +283,16 @@ public class RecordingRepository(MazdaDbContext db) : IRecordingRepository
         db.RecordingSessions.Remove(session);
         return Task.CompletedTask;
     }
+
+    public async Task<IReadOnlyList<Guid>> ListUnlearnedAutoPilotAsync(Guid? signatureId, CancellationToken ct = default)
+        => await db.RecordingSessions.AsNoTracking()
+            .Where(r => (signatureId == null || r.SignatureId == signatureId) &&
+                        r.Status == RecordingStatus.Completed && r.ActionCount > 0 && r.EpisodesJson != "" &&
+                        r.AppliedAt == null && r.AutoLearnSectionId == null && r.LearnError == "")
+            .Where(r => db.Signatures.Any(s => s.Id == r.SignatureId && s.Mode == SignatureModes.AutoPilot))
+            .OrderBy(r => r.CreatedAt)
+            .Select(r => r.Id)
+            .ToListAsync(ct);
 }
 
 public class FunctionBodyHistoryRepository(MazdaDbContext db) : IFunctionBodyHistory
@@ -456,6 +466,16 @@ public class ValidationRepository(MazdaDbContext db) : Mazda.Application.Modules
 
     public async Task<IReadOnlyList<Mazda.Domain.Modules.Validation.FunctionValidation>> ListFunctionsAsync(IReadOnlyCollection<Guid> runIds, CancellationToken ct = default)
         => await db.FunctionValidations.AsNoTracking().Where(f => runIds.Contains(f.RunId)).OrderBy(f => f.Ordinal).ToListAsync(ct);
+
+    public async Task<IReadOnlyList<Mazda.Domain.Modules.Validation.FunctionValidation>> ListFinishedForFunctionsAsync(
+        IReadOnlyCollection<Guid> functionIds, CancellationToken ct = default)
+        => await db.FunctionValidations.AsNoTracking()
+            .Where(f => functionIds.Contains(f.FunctionId) && f.FinishedAt != null &&
+                        (f.Verdict == Mazda.Domain.Modules.Validation.FunctionVerdict.Works ||
+                         f.Verdict == Mazda.Domain.Modules.Validation.FunctionVerdict.Fixed ||
+                         f.Verdict == Mazda.Domain.Modules.Validation.FunctionVerdict.Broken ||
+                         f.Verdict == Mazda.Domain.Modules.Validation.FunctionVerdict.Skipped))
+            .ToListAsync(ct);
 
     public Task RemoveAsync(Mazda.Domain.Modules.Validation.ValidationRun run, CancellationToken ct = default)
     {

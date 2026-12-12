@@ -12,7 +12,7 @@
 2. [Mental model of the system](#mental-model-of-the-system)
 3. [The Signature aggregate](#the-signature-aggregate)
 4. [The function catalogue](#the-function-catalogue)
-5. [The wizard pipeline (8 steps)](#the-wizard-pipeline-8-steps)
+5. [The wizard pipeline (8 steps)](#the-wizard-pipeline-8-steps) — and [AutoPilot and Manual](#autopilot-and-manual)
 6. [Runtime: gather → plan → execute](#runtime-gather--plan--execute)
 7. [Backend layout](#backend-layout)
 8. [LLM ports and implementations](#llm-ports-and-implementations)
@@ -219,6 +219,79 @@ One more signature page sits beside the wizard: **Learn**
 (`/signatures/:id/learn`) records the user operating the component and learns
 elements and flows from it ([Learn by watching](#learn-by-watching-recordings)).
 
+The eight steps are **Manual** mode. An **AutoPilot** signature shows four:
+Learn, Functions, Validate, Run (see below).
+
+### AutoPilot and Manual
+
+Creating a signature (`/signatures/new`) first asks how to work on it. The
+answer is `signatures.mode` (`SignatureModes`: `AutoPilot` | `Manual`; the
+column defaults to `Manual`, so every older signature stays Manual). It only
+decides what the author sees and whether recordings are learned from by
+themselves; switching (`PATCH /api/signatures/{id}/mode`, the **Show advanced
+(Manual)** / **Switch to AutoPilot** button beside the step bar) loses nothing.
+
+**AutoPilot is for someone who does not read code.** It starts with a name and
+an optional description (no source upload) and goes straight to Learn. The
+step bar shows **1 Learn · 2 Functions · 3 Validate · 4 Run**
+(`StepIndicator autopilot`, step 0 is Learn), and the Manual-only routes
+(`/signatures/:id`, `/informational`, `/relationships`, `/flows`) redirect to
+Learn (`ManualOnlyRoute`). Pages are the same components with a `plain` switch,
+not forks:
+
+| Page | AutoPilot hides | AutoPilot shows instead |
+|---|---|---|
+| Learn | allowed origins (the attached tab's site is used), body capture, the Elements button, the recorder log, episodes, analyze / review / apply, auto-learn's agent log, costs and apply buttons | one status per recording (Learning… / Learned / Couldn't learn + **Try again** / Not learned yet + **Learn now**), a feed of what the user did, **Build functions** |
+| Functions | code, schemas, Edit / Test / Add, "state / action" | the name in words (`AddCard` → "Add card"), the description, and the last validation verdict |
+| Validate | origins, the agent's tool-by-tool feed, the body diff, cost | the function being checked (2 of 5, time so far), what Mazda is doing now with a timer ("Looking at the page…", "Trying «Add card»…", "Saving a fix…", "Thinking about the next step… 40 s"), a good-tries meter, the steps so far in plain words, plain verdicts, **Undo fix** |
+| Run | gathered state JSON, step ids and timings, the raw log, the failure snapshot, usage, traces | the plan as plain steps ("Assign chart field — index: 11, role: «محور مبنا»"), **Do it**, what was done |
+
+**Learning by itself** (`AutoPilotLearning`, a singleton). A recording of an
+AutoPilot signature is analyzed on its own (small input) and applied with the
+review dialog's default (every proposed element some recording used) as soon as
+it ends. The learner is called from `RecordingHost.FinalizeAsync` after a clean
+end, from a sweep at startup (`ListUnlearnedAutoPilotAsync`: recordings that
+ended while the API was down), and when a signature switches to AutoPilot
+(recordings made in Manual and never applied). It skips a recording that is not
+`Completed` with actions, is already applied, already failed, or belongs to an
+auto-learn section, or has no episodes. At most `MaxAtOnce` (2) run at once.
+A stored proposal is applied without analyzing again.
+
+Every apply (`RecordingApply.ApplyAsync`) holds the signature's lock
+(`SignatureLocks`) from reading its elements to writing them back. Applying
+replaces every element row, so two applies at once would each start from the
+same elements and the last to commit would drop what the other added.
+
+A failure is kept in `recording_sessions.learn_error` as a plain reason.
+`POST /api/recordings/{id}/learn` clears it and tries again from a new
+analysis, because the stored one may be what failed.
+
+The recordings list says whether each one is being learned from now
+(`RecordingDto.Learning`). A recording that should be learned from but is not
+being learned shows "Not learned yet" with **Learn now**, the same endpoint
+keeping its analysis, instead of an endless "Learning…". An auto-learn run of an
+AutoPilot signature applies its analyzed sections at the end
+(`AutoLearnApply.ApplyAsync`, the same code as its Apply button) and writes an
+`applied` feed line. **Build functions** calls the catalogue generator; once
+functions exist it reads **Rebuild functions** and warns that it replaces them
+and their validation fixes.
+
+**Validation in plain words.** The AutoPilot Validate page reads the same `__MZ_VAL__` feed
+as Manual's, through `foldProgress` (`features/validation/plainProgress.ts`):
+- the agent's `tool` event (a tool starting) sets what Mazda is doing now;
+- the toolbox's result events (`tool`, `function-run`, `body-updated`, `report`) add a step;
+- after a result, "Thinking about the next step" runs, with a timer, until the next tool
+  starts.
+
+Repeats merge ("Looked at the page ×3"). The good-tries meter follows `passes` from
+`function-run`. Timings use the events' server time, so a reconnect's backlog keeps them.
+
+**Each function's last verdict.** `SignatureFunctionDto.lastValidation` is the
+latest finished `validation_functions` row for that function (Works, Fixed,
+Broken or Skipped), with `undone` and `changedSince` (the function was saved
+more than 5 s after the check, other than by undoing the fix). Regenerating the
+catalogue makes new functions, which start unchecked.
+
 ---
 
 ## Runtime: gather → plan → execute
@@ -298,6 +371,17 @@ page items in English; args keep the page's own names. When a reasoning
 still contains letters other than Latin ones, one short call rewrites it in
 English (`LlmPlanGenerator.IsEnglishOnly`).
 
+**The author can stop the planning.** The Run page shows **■ Stop** while it plans.
+- Planning answers inside its own request, so the page does not know the run's id yet:
+  `POST /api/generations/plan/stop?signature=…` finds it by owner and signature, through the
+  `RunStops` singleton.
+- The handler plans on a token that the stop cancels. That ends the page read or the AI call;
+  the bridge kills the `claude`/`codex` process when Mazda hangs up, so the stopped answer
+  costs nothing more.
+- The run is then `Stopped` (not `Failed`), with a reason. The plan request still answers
+  `200` with it. The page stays on the prompt and shows "You stopped the planning."
+- A lost request also cancels, but is not a stop (`Stoppable.Stopped` is only the author's).
+
 ### 3. Execute (deterministic)
 
 `IPlanInterpreter` builds a second ephemeral spec — a dispatch table over the
@@ -308,6 +392,13 @@ live.
 
 **Fail-fast:** the first failed step stops the run. Everything after it is
 reported as `skipped`.
+
+**The author can stop it.** The Run page shows **■ Stop** while it runs; it calls
+`POST /api/generations/{id}/stop`.
+- The interpreter runs on a `RunStops` token, and the runner stops the harness process. The
+  step in progress is cut off, and the rest are `skipped`.
+- The execution status becomes `Cancelled`; the steps that ran are kept.
+- What a step already did on the page stays done.
 
 **A time limit per step, not per run.** Each step races its own 60 s
 (`FunctionHarnessBuilder.ExecuteStepBudgetMs`); the timer starts with the step
@@ -488,6 +579,18 @@ solid instruction-following to ground arguments in observed state.
   - API keys are write-only: the API reports only whether one is saved. The bridge token
     lives only in `.env`.
   - `POST /api/settings/llm/test` sends "Reply with OK" through the settings in effect.
+- **Waiting calls on screen:** an answer can take minutes, so `MeteredChat` also registers
+  each call in `LlmActivity` (an in-memory singleton) while it waits. `GET /api/usage/activity`
+  lists the signed-in user's open calls, and those that ended in the last 60 s.
+  `LlmActivityBar`, mounted once in `App.tsx`, shows a card on every page while a call is open:
+  - what it is for, in plain words ("Building the functions…");
+  - how long it has waited, with a moving bar;
+  - after 45 s, that answers can take minutes and when Mazda gives up (the timeout).
+
+  It polls every 1.5 s while a call is open or the page waits on a request, and every 5 s
+  otherwise, which catches background work such as AutoPilot learning from a recording. Between
+  two calls of one job (catalogue, then repair), it reads "Finishing up…" instead of
+  disappearing.
 
 **Relationship vocabulary** (step 4): `labels`, `grouped-under`, `controls`,
 `submits`, `opens`, `closes`, `mutually-exclusive`, `depends-on`, `refers-to`,
@@ -1687,6 +1790,7 @@ ORDER BY "order";
 | Term | Meaning |
 |---|---|
 | **Signature** | MAZDA's structured description of one component — elements, relationships, flows, and a function catalogue. |
+| **AutoPilot / Manual** | A signature's mode. AutoPilot shows only Learn, Functions, Validate and Run in plain words and learns from each recording by itself; Manual shows every page. See [AutoPilot and Manual](#autopilot-and-manual). |
 | **Element** | One selector in a signature, classified Interactive or Informational, with a description and optional structural logic. |
 | **Selector** | A Playwright-ready CSS selector. Templated with `{i}` for repeated rows. |
 | **Dependency** | When signature A embeds signature B's component; every step unions B's elements, relationships and functions into A's context. |

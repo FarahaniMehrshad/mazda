@@ -70,6 +70,10 @@ public static class Endpoints
         sigs.MapPut("/{id:guid}/description", async (Guid id, [FromBody] DescriptionBody body, ISender s) =>
             (await s.Send(new UpdateSignatureDescriptionCommand(id, body.Description))).ToHttp());
 
+        // AutoPilot (a few plain pages, learning by itself) or Manual (everything).
+        sigs.MapPatch("/{id:guid}/mode", async (Guid id, [FromBody] ModeBody body, ISender s) =>
+            (await s.Send(new SetSignatureModeCommand(id, body.Mode ?? ""))).ToHttp());
+
         sigs.MapPost("/analyze", async ([FromBody] AnalyzeComponentCommand cmd, ISender s) =>
             (await s.Send(cmd)).ToHttp());
 
@@ -207,6 +211,11 @@ public static class Endpoints
 
         gens.MapPost("/{id:guid}/execute", async (Guid id, ISender s) =>
             (await s.Send(new ExecuteRunCommand(id))).ToHttp());
+        gens.MapPost("/{id:guid}/stop", async (Guid id, ISender s) =>
+            (await s.Send(new StopRunCommand(id))).ToHttp());
+        // Planning answers in its own request, so it is found by signature.
+        gens.MapPost("/plan/stop", async ([FromQuery] Guid signature, ISender s) =>
+            (await s.Send(new StopPlanCommand(signature))).ToHttp());
 
         // Where the time went: one trace, or the traces about a subject (function, generation, validation run).
         var traces = app.MapGroup("/api/traces").RequireAuthorization().WithTags("Traces");
@@ -217,6 +226,15 @@ public static class Endpoints
 
         // LLM usage: every call with its exact tokens and cost.
         var usage = app.MapGroup("/api/usage").RequireAuthorization().WithTags("Usage");
+        // The signed-in user's LLM calls waiting for an answer now (and those that just ended).
+        usage.MapGet("/activity", (Mazda.Application.Common.Usage.LlmActivity activity, ICurrentUser me) =>
+            me.UserId is { } owner
+                ? Results.Ok(activity.For(owner).Select(c => new
+                {
+                    c.Id, c.Kind, c.SubjectId, c.SubjectLabel, c.Purpose, c.Provider, c.Model,
+                    c.StartedAt, c.EndedAt, c.Ok, c.OutputTokens, c.TimeoutSeconds,
+                }))
+                : Results.Unauthorized());
         usage.MapGet("/calls", async ([FromQuery] Guid subject, ISender s) =>
             (await s.Send(new Mazda.Application.Modules.Usage.GetSubjectUsageQuery(subject))).ToHttp());
         usage.MapGet("/subjects", async ([FromQuery] string? ids, ISender s) =>
@@ -362,6 +380,10 @@ public static class Endpoints
         recs.MapPost("/{rid:guid}/analyze", async (Guid rid, ISender s) =>
             (await s.Send(new AnalyzeRecordingCommand(rid))).ToHttp());
 
+        // AutoPilot: learn from a recording again after it could not be learned from.
+        recs.MapPost("/{rid:guid}/learn", async (Guid rid, ISender s) =>
+            (await s.Send(new RetryLearnRecordingCommand(rid))).ToHttp());
+
         recs.MapPost("/{rid:guid}/apply", async (Guid rid, [FromBody] ApplyRecordingBody body, ISender s) =>
             (await s.Send(new ApplyRecordingCommand(
                 rid, body.AcceptedSelectors ?? Array.Empty<string>(), body.EnrichExisting ?? true, body.ApplyFlows ?? true,
@@ -436,6 +458,7 @@ public static class Endpoints
     // Command records defined in Application handle the rest.
     public record FlowsBody(string FlowsJson);
     public record DescriptionBody(string? Description);
+    public record ModeBody(string? Mode);
     public record RelationshipsBody(string GraphJson);
     public record AddDependencyBody(Guid DependsOnId);
     // Args travel as a JSON *string* rather than a bound object: the shape is

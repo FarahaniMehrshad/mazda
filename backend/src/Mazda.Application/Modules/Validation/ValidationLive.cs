@@ -17,6 +17,8 @@ public interface IValidationRepository
     Task<ValidationRun?> FindLiveForOwnerAsync(Guid ownerId, CancellationToken ct = default);
     Task<IReadOnlyList<FunctionValidation>> ListFunctionsAsync(Guid runId, CancellationToken ct = default);
     Task<IReadOnlyList<FunctionValidation>> ListFunctionsAsync(IReadOnlyCollection<Guid> runIds, CancellationToken ct = default);
+    /// <summary>Every finished result (a verdict was given) of these functions, any run.</summary>
+    Task<IReadOnlyList<FunctionValidation>> ListFinishedForFunctionsAsync(IReadOnlyCollection<Guid> functionIds, CancellationToken ct = default);
     Task RemoveAsync(ValidationRun run, CancellationToken ct = default);
 }
 

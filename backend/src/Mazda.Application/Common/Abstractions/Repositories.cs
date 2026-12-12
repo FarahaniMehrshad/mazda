@@ -170,6 +170,12 @@ public interface IRecordingRepository
     /// <summary>EpisodesJson of completed, grounding-enabled sessions for a signature, newest first.</summary>
     Task<IReadOnlyList<GroundingRecording>> ListGroundingEpisodesAsync(Guid signatureId, CancellationToken ct = default);
     Task RemoveAsync(RecordingSession session, CancellationToken ct = default);
+    /// <summary>
+    /// AutoPilot signatures' recordings that wait to be learned from: the user's
+    /// own (not an auto-learn section), completed with actions, not applied, and
+    /// not already failed. Owner-agnostic, for the background learner.
+    /// </summary>
+    Task<IReadOnlyList<Guid>> ListUnlearnedAutoPilotAsync(Guid? signatureId, CancellationToken ct = default);
 
     /// <summary>
     /// Recording → Stopping, as one conditional UPDATE. False when the session
