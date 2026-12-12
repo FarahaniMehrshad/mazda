@@ -30,10 +30,10 @@ public class LlmCall : Entity
     /// <summary>The user whose action made the call; null when nothing attributed it.</summary>
     public Guid? OwnerId { get; private set; }
 
-    /// <summary>What kind of work: run, roundtrip, catalogue, function-fix, recording-analysis, …</summary>
+    /// <summary>What kind of work: run, validation, catalogue, function-fix, recording-analysis, …</summary>
     public string Kind { get; private set; } = string.Empty;
 
-    /// <summary>The run, round trip, signature, function, … the call was for.</summary>
+    /// <summary>The run, validation run, signature, function, … the call was for.</summary>
     public Guid? SubjectId { get; private set; }
     public string SubjectLabel { get; private set; } = string.Empty;
 

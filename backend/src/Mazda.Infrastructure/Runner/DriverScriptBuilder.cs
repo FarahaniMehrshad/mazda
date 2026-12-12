@@ -96,6 +96,25 @@ internal static class DriverScriptBuilder
           if (!CMD_DIR) throw new Error('MZ_CMD_DIR is not set.');
           const out = (o: any) => console.log('__MZ_DRV__ ' + JSON.stringify(o));
           const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+          // Chrome draws no frames for a tab behind another tab in its window:
+          // a screenshot of it never answers, and Playwright's checks that wait
+          // for animation frames crawl. So the tab is brought to the front
+          // whenever it is hidden (the author was told not to use it meanwhile).
+          // A page whose main thread is stuck (a script or a layout that does not
+          // end) answers nothing: the check gives up after a few seconds, and says so.
+          const UNRESPONSIVE = 'The app\'s page does not respond: its main thread is busy and does not end (Chrome may show "Page unresponsive"). Nothing can run on it until the tab is reloaded.';
+          const front = async () => {
+            const state: any = await Promise.race([
+              page.evaluate(() => document.visibilityState).catch(() => 'gone'),
+              sleep(PAGE_ANSWER_MS).then(() => 'no-answer'),
+            ]);
+            if (state === 'no-answer') throw new Error(UNRESPONSIVE);
+            if (state !== 'hidden') return false;
+            await page.bringToFront().catch(() => {});
+            await sleep(150);
+            return true;
+          };
+          const PAGE_ANSWER_MS = 5_000;
           const msg = (e: any) => String(e && e.message ? e.message : e).split('\n')[0].slice(0, 400);
 
           let closed = false;
@@ -315,6 +334,7 @@ internal static class DriverScriptBuilder
           // caret-hiding style, which the recorder would see). Only looks: no
           // snapshot afterwards, so the agent's refs stay valid.
           const SHOT_MAX_W = 1024;
+          const SHOT_TIMEOUT_MS = 8_000;
           const viewport = (): Promise<any> => page.evaluate(() => ({ w: innerWidth, h: innerHeight, sx: scrollX, sy: scrollY, dpr: devicePixelRatio || 1 }));
           // A rect of the viewport (CSS pixels) as a JPEG file, at most
           // SHOT_MAX_W pixels wide.
@@ -331,14 +351,29 @@ internal static class DriverScriptBuilder
             const width = Math.min(rect.w, vp.w - x0), height = Math.min(rect.h, vp.h - y0);
             if (width < 2 || height < 2) throw new Error('That part of the page is not on screen.');
             const whole = x0 === 0 && y0 === 0 && width >= vp.w && height >= vp.h;
-            const cdp = await page.context().newCDPSession(page);
-            let raw: Buffer;
-            try {
-              const r: any = await cdp.send('Page.captureScreenshot', __mzImg
-                ? { format: 'png', captureBeyondViewport: false }
-                : { format: 'jpeg', quality: 60, captureBeyondViewport: false });
-              raw = Buffer.from(r.data, 'base64');
-            } finally { await cdp.detach().catch(() => {}); }
+            await front();
+            // Chrome answers only once it draws the tab. A window covered by other
+            // windows may not be drawn though the tab says it is visible: the second
+            // try brings it forward anyway. A minimized window is never drawn.
+            const capture = async (): Promise<Buffer | null> => {
+              const cdp = await page.context().newCDPSession(page);
+              try {
+                const r: any = await Promise.race([
+                  cdp.send('Page.captureScreenshot', __mzImg
+                    ? { format: 'png', captureBeyondViewport: false }
+                    : { format: 'jpeg', quality: 60, captureBeyondViewport: false }),
+                  sleep(SHOT_TIMEOUT_MS).then(() => null),
+                ]);
+                return r ? Buffer.from(r.data, 'base64') : null;
+              } finally { await cdp.detach().catch(() => {}); }
+            };
+            let raw = await capture();
+            if (!raw) {
+              await page.bringToFront().catch(() => {});
+              await sleep(300);
+              raw = await capture();
+            }
+            if (!raw) throw new Error('Chrome did not draw the tab (is its window minimized?). No picture; use snapshot, which works without one.');
             if (!__mzImg) {
               // No codecs: only the whole screen, as Chrome gave it.
               if (!whole) throw new Error('Cropping is not available here.');
@@ -391,6 +426,7 @@ internal static class DriverScriptBuilder
           // (the page is replaced).
           const WATCHED = ['click', 'hover', 'type', 'press', 'select', 'drag'];
 
+          try { await front(); } catch { }
           out({ ready: true, url: page.url() });
 
           let next = 1;
@@ -405,6 +441,11 @@ internal static class DriverScriptBuilder
             finally { try { __mzFs.unlinkSync(file); } catch { } }
 
             dialogNote = null;
+            let frontError: string | null = null;
+            try { await front(); } catch (e) { frontError = msg(e); }
+            if (cmd.op === 'front') { out(frontError ? { n, ok: false, error: frontError } : { n, ok: true }); continue; }
+            // navigate still goes: loading a new document is how a stuck page recovers.
+            if (frontError && cmd.op !== 'navigate') { out({ n, ok: false, error: frontError }); continue; }
             if (cmd.op === 'screenshot') {
               try { out({ n, ok: true, shot: await shoot(cmd, n) }); }
               catch (e) { out({ n, ok: false, error: msg(e) }); }

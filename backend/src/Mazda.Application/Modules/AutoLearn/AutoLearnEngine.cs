@@ -377,7 +377,7 @@ public sealed class SectionRecorder(
     Func<string?> currentUrl) : ISectionControl
 {
     /// <summary>Recorder caps per section: a backstop well above <see cref="SectionLimits"/>.</summary>
-    public static readonly RecordingLimits RecordingCaps = new(MaxMinutes: 10, MaxEvents: 1_500, MaxScreenshots: 30);
+    public static readonly RecordingLimits RecordingCaps = new(MaxMinutes: 10, MaxEvents: 1_500);
 
     private static readonly TimeSpan RecorderReadyTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan RecorderStopTimeout = TimeSpan.FromSeconds(60);

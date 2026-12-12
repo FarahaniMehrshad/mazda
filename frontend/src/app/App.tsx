@@ -13,7 +13,7 @@ import { RelationshipsPage } from "@/features/signatures/RelationshipsPage";
 import { UserFlowsPage } from "@/features/signatures/UserFlowsPage";
 import { FunctionsPage } from "@/features/signatures/FunctionsPage";
 import { LearnPage } from "@/features/recordings/LearnPage";
-import { RoundTripPage } from "@/features/roundtrip/RoundTripPage";
+import { ValidationPage } from "@/features/validation/ValidationPage";
 import { TracePage } from "@/features/traces/TracePage";
 import { RunPage } from "@/features/generation/RunPage";
 import { RunsPage } from "@/features/generation/RunsPage";
@@ -48,7 +48,7 @@ export function App() {
           <Route path="/signatures/:id/functions" element={<RequireAuth><FunctionsPage /></RequireAuth>} />
           {/* "Learn by watching" — record a session on the attached tab. */}
           <Route path="/signatures/:id/learn" element={<RequireAuth><LearnPage /></RequireAuth>} />
-          <Route path="/signatures/:id/roundtrip" element={<RequireAuth><RoundTripPage /></RequireAuth>} />
+          <Route path="/signatures/:id/validate" element={<RequireAuth><ValidationPage /></RequireAuth>} />
           <Route path="/traces/:id" element={<RequireAuth><TracePage /></RequireAuth>} />
           {/*
             RunPage handles both entry paths — from a signature (fresh run,

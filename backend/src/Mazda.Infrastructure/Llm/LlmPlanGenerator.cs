@@ -44,7 +44,7 @@ public class LlmPlanGenerator(ILlmGateway llm) : IPlanGenerator
 
         Schema:
         {
-          "reasoning": "1-3 short sentences of English explaining the plan (optional but encouraged)",
+          "reasoning": "1-3 short sentences, in English only, explaining the plan or why there is none",
           "steps": [
             {
               "id":   "sN — small stable id you generate (s1, s2, s3, ...)",
@@ -84,16 +84,29 @@ public class LlmPlanGenerator(ILlmGateway llm) : IPlanGenerator
              `{ "call": "DoneTask", "args": { "index": <that index> } }`.
              If no such task exists, emit an empty `steps` array with a
              reasoning line explaining why.
-          8. When a required arg has no answer in the state snapshot AND
-             cannot be inferred from the prompt, do NOT invent one. Emit
-             an empty `steps` array with a reasoning line explaining what
-             information you'd have needed.
+          8. When a required arg has no answer in the state snapshot, in
+             a function's description AND cannot be inferred from the
+             prompt, do NOT invent one. Emit an empty `steps` array with a
+             reasoning line explaining what information you'd have needed.
           9. Things your own plan creates are not in the snapshot yet; that
              is expected, never a reason to stop. Work out their position
              from the snapshot: if a function's description says where a
              new item goes, follow it; otherwise a new item goes after the
              existing ones (with none, the first one you add is index 0,
-             the next index 1, and so on).
+             the next index 1, and so on). When a function's description
+             lists the values that apply to something your plan creates
+             (for example the roles of each chart type), use those values:
+             they are what the snapshot will show once it exists.
+         10. `reasoning` is English from the first word to the last, whatever
+             the language of the request or the page. Do not quote words in
+             other languages there: name page items in English (a field
+             «ناحیه» is "the Region field"). Args are not reasoning: copy
+             names and labels into args exactly as the snapshot or the
+             request has them, in their own language.
+         11. `reasoning` explains the plan, or why there is none, from the
+             snapshot and the catalogue only. Never answer the user's
+             question yourself, give advice, or add facts the snapshot does
+             not show: the plan's result is the answer.
 
         ── STATE SNAPSHOT SHAPE ──
         The state JSON is a flat object keyed by state-function name (or
@@ -177,7 +190,8 @@ public class LlmPlanGenerator(ILlmGateway llm) : IPlanGenerator
           • Every `call` in the catalogue? Every `args` type-matches its
             schema? Steps ordered so failures don't leave dangling state
             you'd have cleaned up in a later step? Reasoning explains WHY
-            these steps? Then emit.
+            these steps, in English only, without answering the request
+            itself? Then emit.
         """;
 
     public async Task<PlanGenerationResult> GeneratePlanAsync(
@@ -251,8 +265,41 @@ public class LlmPlanGenerator(ILlmGateway llm) : IPlanGenerator
                 $"{raw[..Math.Min(200, raw.Length)]}", ex);
         }
 
+        // The reasoning is shown to the author as is: English only (rule 10).
+        // Models still slip into the request's language now and then, so a
+        // non-English reasoning gets one short rewrite.
+        if (!IsEnglishOnly(plan.Reasoning))
+        {
+            var rewrite = await chat.CompleteChatSafeAsync(
+                new List<ChatMessage>
+                {
+                    new SystemChatMessage(EnglishRewritePrompt),
+                    new UserChatMessage(plan.Reasoning!.Trim()),
+                },
+                new ChatCompletionOptions(),
+                ct);
+            tokens += rewrite.Tokens;
+            var english = rewrite.TextOr("").Trim();
+            if (english.Length > 0) plan = plan with { Reasoning = english };
+        }
+
         return new PlanGenerationResult(plan, tokens);
     }
+
+    private const string EnglishRewritePrompt = """
+        Rewrite the text you are given in plain English, keeping its meaning
+        and length. Every word must be English: translate names and labels
+        from other languages too (a field «ناحیه» becomes "the Region field").
+        Reply with the rewritten text only.
+        """;
+
+    /// <summary>
+    /// True when every letter is Latin (null and empty count as English).
+    /// Digits, punctuation and symbols are fine; a Persian or any other
+    /// non-Latin letter is not.
+    /// </summary>
+    internal static bool IsEnglishOnly(string? text)
+        => string.IsNullOrEmpty(text) || text.All(c => !char.IsLetter(c) || c < '\u0250');
 
     /// <summary>
     /// Build the action-only view of the catalogue that the LLM sees.

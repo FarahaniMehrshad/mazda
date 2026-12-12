@@ -4,9 +4,9 @@ import { useNavigate } from "react-router-dom";
 /**
  * Where the caller is in the wizard. Determines which steps are
  * addressable by URL:
- *   - signature mode has no run id yet, so step 7 (Run) routes to the
+ *   - signature mode has no run id yet, so step 8 (Run) routes to the
  *     "new run" URL for the signature.
- *   - run mode has both — step 7 routes to the existing run.
+ *   - run mode has both — step 8 routes to the existing run.
  *
  * Pass `null` when the data needed to compute navigation isn't loaded
  * yet (`useQuery` still pending, etc.) — the returned navigator no-ops
@@ -26,7 +26,8 @@ export type StepNavigatorContext =
  *   4  Relationships  → /signatures/:id/relationships
  *   5  User flows     → /signatures/:id/flows
  *   6  Functions      → /signatures/:id/functions
- *   7  Run            → /signatures/:id/run (signature mode)
+ *   7  Validate       → /signatures/:id/validate
+ *   8  Run            → /signatures/:id/run (signature mode)
  *                      /runs/:id           (run mode)
  */
 export function useStepNavigator(ctx: StepNavigatorContext | null): (step: number) => void {
@@ -57,6 +58,9 @@ export function useStepNavigator(ctx: StepNavigatorContext | null): (step: numbe
           navigate(`/signatures/${sigId}/functions`);
           return;
         case 7:
+          navigate(`/signatures/${sigId}/validate`);
+          return;
+        case 8:
           // Run mode goes to the existing run; signature mode starts a
           // fresh one against the same signature. Both land on RunPage
           // which handles the two URL shapes.

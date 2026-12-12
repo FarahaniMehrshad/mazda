@@ -115,7 +115,7 @@ public static class LlmUsageMath
 
 // ── Queries ──────────────────────────────────────────────────────────
 
-/// <summary>Every LLM call for a run, a round trip, a signature, … oldest first.</summary>
+/// <summary>Every LLM call for a run, a validation run, a signature, … oldest first.</summary>
 public record GetSubjectUsageQuery(Guid SubjectId) : IRequest<Result<SubjectUsageDto>>;
 
 public class GetSubjectUsageHandler(ILlmUsageQueries usage, ICurrentUser me)

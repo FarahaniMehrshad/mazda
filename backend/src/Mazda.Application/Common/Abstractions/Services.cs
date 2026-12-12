@@ -548,9 +548,6 @@ public sealed record RunnerCompletion(RunnerExitKind Kind, int ExitCode, string 
     /// any: page snapshot, console, in-flight requests, screenshot.
     /// </summary>
     public string? ForensicsJson { get; init; }
-
-    /// <summary>Round-trip observations (JSON) the round-trip harness wrote, if any.</summary>
-    public string? RoundTripJson { get; init; }
 }
 
 /// <summary>
@@ -646,8 +643,6 @@ public sealed record RecordingStartSpec(
     IReadOnlyList<string> AllowedOrigins,
     bool CaptureBodies,
     bool MaskAllInputs,
-    /// Capture the page after each action. Never when inputs are masked: a picture would show them.
-    bool CaptureScreenshots = true,
     /// Tighter caps than the defaults (auto-learn keeps each recording small); null = the defaults.
     RecordingLimits? Limits = null,
     /// Also record the untrusted `change` a script's selectOption dispatches on a native select.
@@ -655,7 +650,7 @@ public sealed record RecordingStartSpec(
     bool TrustSyntheticSelect = false);
 
 /// <summary>Recorder caps for one session.</summary>
-public sealed record RecordingLimits(int MaxMinutes, int MaxEvents, int MaxScreenshots);
+public sealed record RecordingLimits(int MaxMinutes, int MaxEvents);
 
 /// <summary>
 /// Owns the long-lived recorder processes. Start returns immediately; the

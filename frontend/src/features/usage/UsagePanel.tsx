@@ -13,7 +13,7 @@ import {
 } from "./api";
 
 /**
- * Every LLM call made for one run or round trip: exact totals, then one row per
+ * Every LLM call made for one run or validation run: exact totals, then one row per
  * call. `live` keeps it refreshing while the work is still going.
  */
 export function UsagePanel({ subject, refreshKey, live = false, title = "LLM usage" }: {

@@ -3,7 +3,7 @@ import { api } from "@/shared/api/client";
 
 /**
  * Traces: where the time went in a function check, a gather + plan, a run or a
- * round trip. Every node has an absolute start (Unix ms) and a duration; a
+ * validation run. Every node has an absolute start (Unix ms) and a duration; a
  * Playwright call also carries the function and body line that made it.
  */
 
@@ -112,7 +112,7 @@ export const traceApi = {
   list: (subject: string) => api.get<TraceListItem[]>(`/api/traces?subject=${subject}`),
 };
 
-/** One trace. `live` refetches every few seconds (a round trip saves its trace as it goes). */
+/** One trace. `live` refetches every few seconds (a long operation saves its trace as it goes). */
 export function useTrace(id: string | undefined, live = false) {
   return useQuery({
     queryKey: ["trace", id],

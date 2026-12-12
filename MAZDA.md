@@ -12,7 +12,7 @@
 2. [Mental model of the system](#mental-model-of-the-system)
 3. [The Signature aggregate](#the-signature-aggregate)
 4. [The function catalogue](#the-function-catalogue)
-5. [The wizard pipeline (7 steps)](#the-wizard-pipeline-7-steps)
+5. [The wizard pipeline (8 steps)](#the-wizard-pipeline-8-steps)
 6. [Runtime: gather → plan → execute](#runtime-gather--plan--execute)
 7. [Backend layout](#backend-layout)
 8. [LLM ports and implementations](#llm-ports-and-implementations)
@@ -20,7 +20,7 @@
 10. [Playwright authoring rules](#playwright-authoring-rules) — *hard-won, read before writing a body*
 11. [CDP attach: the three-problem stack](#cdp-attach-the-three-problem-stack)
 12. [Learn by watching (recordings)](#learn-by-watching-recordings)
-13. [Round trip](#round-trip-check-and-fix-functions-against-a-recording)
+13. [Validate](#validate-test-and-fix-each-function-on-the-page)
 14. [Trace: where the time goes](#trace-where-the-time-goes)
 15. [MCP server](#mcp-server)
 16. [Frontend](#frontend)
@@ -197,7 +197,7 @@ never a raw selector.
 
 ---
 
-## The wizard pipeline (7 steps)
+## The wizard pipeline (8 steps)
 
 Each step is addressable by URL via `useStepNavigator`.
 
@@ -209,17 +209,15 @@ Each step is addressable by URL via `useStepNavigator`.
 | 4 | Relationships | `/signatures/:id/relationships` | Relationship graph analyzer (LLM) | `{nodes, edges}` semantic graph |
 | 5 | User flows | `/signatures/:id/flows` | Flow analyzer (LLM) | DFA-shaped flow graph JSON |
 | 6 | **Functions** | `/signatures/:id/functions` | Catalogue generator (LLM) + hand-editing | State + action functions |
-| 7 | **Run** | `/signatures/:id/run` or `/runs/:id` | gather → plan → execute | State snapshot, plan, execution envelope |
+| 7 | **Validate** | `/signatures/:id/validate` | An agent runs each function on the page and fixes it ([Validate](#validate-test-and-fix-each-function-on-the-page)) | A verdict per function; fixed bodies (with undo) |
+| 8 | **Run** | `/signatures/:id/run` or `/runs/:id` | gather → plan → execute | State snapshot, plan, execution envelope |
 
-Steps 1–6 are **signature-scoped** (per component, done once). Step 7 is
+Steps 1–7 are **signature-scoped** (per component, done once). Step 8 is
 **run-scoped** — one pass per user request.
 
-Two more signature pages sit beside the wizard: **Learn**
+One more signature page sits beside the wizard: **Learn**
 (`/signatures/:id/learn`) records the user operating the component and learns
-elements and flows from it ([Learn by watching](#learn-by-watching-recordings)),
-and **Round trip** (`/signatures/:id/roundtrip`) checks the functions against a
-recording and fixes the ones that do something else
-([Round trip](#round-trip-check-and-fix-functions-against-a-recording)).
+elements and flows from it ([Learn by watching](#learn-by-watching-recordings)).
 
 ---
 
@@ -281,6 +279,25 @@ references itself ("the groceries task" → read the names, pick the index) and
 write literals. That single design choice is what lets the plan format stay
 this small.
 
+Things the plan itself creates are not in the snapshot yet (a chart card it
+adds, and that chart's data roles). The planner takes those from the
+functions' descriptions: a description can list the values that apply to a
+new item, as tart's `AssignChartField` lists each chart type's data roles as
+the recordings showed them. A role is passed by its label (`role`), which the
+body matches against the sections on the page.
+
+**No plan is a decline, not a failure.** When the planner returns no steps
+(the catalogue cannot do it, or nothing says which values to use), the run
+is `Declined` and `failure_reason` holds the planner's reason. Nothing ran
+and nothing went wrong; the run page shows it as a warning, and the MCP
+result's status is `Declined`.
+
+**The reasoning is English only, and only about the plan.** It never answers
+the user's question or adds facts the snapshot does not show, and it names
+page items in English; args keep the page's own names. When a reasoning
+still contains letters other than Latin ones, one short call rewrites it in
+English (`LlmPlanGenerator.IsEnglishOnly`).
+
 ### 3. Execute (deterministic)
 
 `IPlanInterpreter` builds a second ephemeral spec — a dispatch table over the
@@ -297,8 +314,7 @@ reported as `skipped`.
 and is cleared when it ends, so a long plan of quick steps is never cut off. A
 stuck step fails with `Step timed out after 60 s: <call> was still running`.
 Playwright's test timeout (`steps × (60 s + 30 s) + 60 s`) is only a safety net,
-for example if closing the browser hangs. The round-trip harness keeps its own
-15-minute total.
+for example if closing the browser hangs.
 
 **Failure snapshot (forensics).** When a step fails while the page is still
 there, the harness captures one bundle (`__mzCaptureForensics`): URL and
@@ -402,9 +418,6 @@ The Application layer defines the contracts; Infrastructure implements them.
 | `IFunctionFixer` | 6 | "Fix with AI": a new body for a function whose test failed |
 | `IRecordingAnalyzer` | Learn | Elements and flows from recordings |
 | `IBrowserAgent` | Learn automatically | Claude Code or Codex exploring one section through Mazda's browser tools (not a chat call) |
-| `IReversePlanner` | Round trip | The calls that reproduce a recording |
-| `IEffectJudge` | Round trip | Picture judge (optional) |
-| `IRoundTripFixer` | Round trip | Diagnosis and fix of a step that differs |
 
 **Runtime:**
 
@@ -417,7 +430,7 @@ The Application layer defines the contracts; Infrastructure implements them.
 **Implementations** live in `Mazda.Infrastructure.Llm` (`LlmComponentAnalyzer`,
 `LlmInformationalAnalyzer`, `LlmRelationshipAnalyzer`, `LlmFlowAnalyzer`,
 `LlmFunctionCatalogueGenerator`, `LlmPlanGenerator`, `LlmFunctionFixer`,
-`LlmRecordingAnalyzer`, `ClaudeBridgeAgent`, `LlmReversePlanner`, `LlmEffectJudge`, `LlmRoundTripFixer`) and
+`LlmRecordingAnalyzer`, `ClaudeBridgeAgent`) and
 `Mazda.Infrastructure.Runner` (`FunctionHarnessBuilder`, `StateGatherer`,
 `PlanInterpreter`, `LocalProcessScriptRunner`).
 
@@ -441,7 +454,7 @@ solid instruction-following to ground arguments in observed state.
     passes `--tools ""`, `--strict-mcp-config` and `--setting-sources ""`, so none of the
     user's hooks or settings apply, and `--no-session-persistence`. `--bare` cannot be used,
     because it does not read the subscription login.
-  - **Images:** the input is stream-json, so pictures (the picture judge) are real image blocks.
+  - **Images:** the input is stream-json, so pictures are real image blocks.
   - **Conversations:** a multi-turn exchange, such as the catalogue's repair round, is
     flattened into one user message that quotes the earlier answer
     (`<your_previous_answer>`, `<follow_up>`), because print mode takes one user turn.
@@ -509,18 +522,18 @@ included, in the ledger table `llm_calls` (never pruned, unlike traces).
   - `LlmUsageScopeBehavior` opens it for every MediatR request, with the owner and a kind
     named after the request.
   - Handlers that reach the LLM name their subject with `SetSubject`, e.g. run → generation,
-    roundtrip → session, catalogue → signature, function-fix → function.
-  - Background work started with `Task.Run` inherits it; `RoundTripEngine` opens its own.
-  - A round trip's session id is chosen before its plan is rebuilt, so that call counts for it.
+    catalogue → signature, function-fix → function.
+  - Background work started with `Task.Run` inherits it; the auto-learn and validation
+    engines open their own (`autolearn` / `validation` → the run).
   - Calls with no scope are still recorded, as `unattributed`.
 - **API:**
-  - `GET /api/usage/calls?subject=` returns a run's or round trip's calls and totals;
+  - `GET /api/usage/calls?subject=` returns the calls and totals of one subject (a run, a validation run…);
   - `GET /api/usage/subjects?ids=` returns totals for lists;
   - `GET /api/usage/summary?from&to&tz` returns totals, per day, per model, per kind and the
     latest calls.
 - **UI:**
   - the Usage page (`/usage`);
-  - a usage panel on the run and round-trip pages;
+  - a usage panel on the run page;
   - tokens and cost in the runs list;
   - an LLM line in each trace;
   - the price list in Settings.
@@ -804,7 +817,7 @@ failure.
 **No dead waits.** A wait that runs out its timeout when the thing it waits
 for does not happen costs that timeout on every run, and traces showed these
 were most of a run's time. Two rules, held by `CatalogueBodyLint` (one LLM
-repair round for the generator; fixes from the round trip that break them are
+repair round for the generator; fixes from validation that break them are
 rejected):
 - *An action waits only for the request its interaction itself sends every
   time*, never for follow-up requests (a refresh the app starts after the
@@ -977,7 +990,7 @@ validator rejects it otherwise, and the run stores `risk_accepted_at`.
 - *One recording each.* `SectionRecorder` (the engine's `ISectionControl`)
   creates the `autolearn_sections` row and starts a normal `RecordingSession`
   with intent `"<area>: <intent>"`, `AutoLearnSectionId` set, recorder caps of
-  10 min / 1,500 events / 30 pictures, and `TrustSyntheticSelect`. It waits for
+  10 min / 1,500 events, and `TrustSyntheticSelect`. It waits for
   the recorder's `ready`; closing stops the recording and waits for it to be
   saved. Its database work uses fresh scopes, because the tools call it from MCP
   requests while the engine waits on the agent.
@@ -1177,115 +1190,141 @@ Claude Code:
 
 ---
 
-## Round trip: check and fix functions against a recording
+## Validate: test and fix each function on the page
 
 Generated functions can throw while the page is fine, or report ok while
-doing something else. The user's recording already shows what should
-happen, so a round trip replays the recording **through the functions** and
-compares every step with what the user did. Authoring time only: the runtime
-gather → plan → execute path is unchanged, and generated bodies still contain
-no assertions.
+doing something else. **Validate** (wizard step 7, `/signatures/:id/validate`)
+checks each function, state and action, on its own: an agent gets the page
+ready for it, runs it, looks at what it did, and fixes the body
+when it did not do its job. Authoring time only; the runtime path is unchanged.
 
-**Flow** (`Mazda.Application/Modules/RoundTrip`, page `/signatures/:id/roundtrip`):
+**Flow** (`Mazda.Application/Modules/Validation`).
+1. *Start* (`POST /api/signatures/{id}/validations {functionIds?, hint?,
+   acceptRisk, allowedOrigins?}`). It needs what auto-learn needs: a CLI provider
+   with the bridge up (`IBrowserAgent.UnavailableReasonAsync`), an attached tab,
+   and `acceptRisk: true`, because the functions really run. It is refused while
+   a recording, an auto-learn run or another validation is live, and auto-learn
+   and manual recordings are refused while it runs. The allowed origins default
+   to the tab's origin. One `validation_functions` row per chosen function (all by
+   default): state functions first, then actions, in catalogue order.
+2. *One agent call per function* (`ValidationEngine`). One driver process serves
+   the whole run, as in auto-learn. Each call is a fresh agent with at most 40
+   turns and 8 minutes (`PerFunction`). Its prompt carries the function (name,
+   kind, description, schemas, preconditions, body), the signature's elements,
+   the other functions (names, kinds, schemas, descriptions; no bodies), the
+   author's note, a line per function validated earlier in the run, and the page
+   as the last call left it. The system prompt includes `FunctionBodyRules.Text`,
+   the same body rules the Fix-with-AI repair model gets. The 5-hour usage stop
+   works as in auto-learn.
+3. *Verdict.* The call ends at `report`, or at its time or turn limit
+   (`NotReached`). Then the safety net: a body the agent changed stays only when
+   the verdict is `Fixed`; anything else puts the body from before the call back
+   and drops its history row (`ValidationEngine.Outcome`, `RevertAsync`).
+4. *Done.* `Completed`, `Failed` or `Stopped`. Functions left without a verdict
+   become `NotReached`.
 
-1. **Rebuild the plan** (`LlmReversePlanner`): from the recording's episodes,
-   the calls + arguments that reproduce it, the episodes each call covers
-   (incidental hovers belong to none), and a *contrast* choice per call.
-2. **The author reviews and confirms.** Nothing runs before that.
-3. **Learn** (`RoundTripEngine`): replay the plan twice from the recording's
-   start page (what differs between them is noise) and once with the contrast
-   choices (what differs carries the choice). Replays run under the SAME
-   page-side recorder used while recording (`BuildRoundTripHarness`), so both
-   sides are observed alike; each step gets before/after pictures.
-4. **Judge** each step: its delta (what it changed) against the delta of its
-   demonstrated span (`StepComparer`). What the comparison cannot decide goes
-   to the author, or first to the picture judge (`LlmEffectJudge`) when it is
-   switched on for the round trip (off by default).
-5. **Fix** the earliest step that differs (`LlmRoundTripFixer`): the model
-   first names the fault (function / plan / earlier step / nondeterminism).
-   Body fixes must pass `CatalogueBodyLint` and must not hard-code the
-   demonstrated choice; a fix is kept only when a replay from the start shows
-   the step got closer and no earlier step got worse; repaired functions must
-   still react to their argument. Plan changes wait for the author.
+**The tab stays in front.** Chrome draws nothing for a tab behind another tab
+in its window: `Page.captureScreenshot` on it never answers, and Playwright's
+waits for animation frames crawl. So the driver brings the tab to the front when
+it starts, before every command, and before each `run_function` (a `front`
+command), whenever the tab is hidden; the author watches the Validate page from
+another window. A capture waits at most 8 s; a window covered by other windows
+may not be drawn though its tab reads `visible`, so the second try brings it
+forward anyway. After that (a minimized window is never drawn) the agent is told
+to use `snapshot`.
 
-**What "identical" means.** A value's role is learned from how it varies,
-never from its shape (`columnId` is a uuid yet carries the choice; `priority`
-is a small number yet depends on what is already on the page):
+**A lost connection is not the end.** A driver command with no answer in 60 s
+stops that driver (`BrowserDriver.SendAsync`). `LiveValidation.EnsureDriverAsync`
+then starts a new one on the same tab, at most `MaxDriverRestarts` (5) times per
+run: before the next function, or at the agent's next tool call, which is not
+run; the agent gets the page as it is now, because its refs belonged to the dead
+driver. The feed shows a `reconnected` line.
 
-| varies with | role | rule |
-|---|---|---|
-| two replays with the same choices | noise | ignored |
-| only the choice (contrast replay), or equals a chosen value | intent | must match the demo |
-| nothing | structure | must match |
-| none of the above | unexplained | the author (picture judge first, if on); the answer is remembered per function |
+**A frozen page ends the run, and blames no function.** A page whose main thread
+never ends (a script or a layout loop: Chrome shows "Page unresponsive") answers
+nothing, so the driver's visibility check gives up after 5 s and says so. A
+busy moment is not frozen: `LiveValidation.FrontAsync` asks three times, 2 s
+apart, before it counts, and `navigate` still goes through (a new document is
+how a stuck page recovers). Then `run_function` does not run the harness, the
+engine aborts before the next function, and a failed reconnect (Playwright's `connectOverCDP` times out on such
+a tab) is reported as "the app's tab stopped responding: reload it". A call whose
+tab failed (`LiveValidationCall.TabProblem`) records a `broken` or `skipped`
+report as `NotReached`; a fix that already passed twice stays. The feed shows a
+`connection-lost` line.
 
-Compared: mutating requests (method + templated path, flattened bodies with
-JSON-in-strings opened), DOM change signatures (no class/style churn, no
-positions), and whether the chosen value shows up on the page where it did.
-Roles are pooled per function: what one call of a function learned (a field
-that carries the choice) applies to its other calls, including ones that did
-not run while learning; a step's own observations win. The step's main request
-is the one every demonstrated call of the function sent (a lookup the app makes
-only in some situations is not it). The chosen value counts as shown if the
-change log saw it or it is on the page after the step and was not before.
-A follow-up request seen on one side only ("does not fire every time") is a
-note, not a failure. Verdicts: identical, equivalent, different, question.
+**The tools** (`ValidationToolbox`). The bridge knows only
+`/api/autolearn/{runId}/mcp`, so validation runs are served there too:
+`AutoLearnMcp` gives the request to the run whose live call the bearer token
+belongs to (`ValidationLive.Authorize` first, then `AutoLearnLive`). Tokens are
+`AgentCallToken`s, the same for both: 32 random bytes, kept as a SHA-256 hash,
+compared in fixed time, valid only while that call runs.
+- The browser tools are auto-learn's (`snapshot click hover type press select
+  drag act screenshot scroll navigate back wait`), with the same origin and ref
+  checks (`DriverSafety`) and diffs (`SnapshotText`), but no sections and no
+  recording. They set up a function's precondition and look at its result.
+- `run_function{name, args}` runs any catalogue function through the test
+  harness (`IFunctionTester`), after checking the args against its schema
+  (`FunctionArgs.Validate`). The driver then reads the page, and the reply says
+  whether it threw (with the failure snapshot digest from `ForensicsFormatter`
+  and the runner log's end), what a state function returned, and what changed
+  on the page. Each run is a span in the run's trace. Runs of other functions
+  (for setup) do not count toward the function under test.
+- `update_body{body, explanation}` replaces the body of the function under test
+  only. It is refused when unchanged or when it breaks `ICatalogueLint`; a
+  re-emitted `async (page, args) => {…}` wrapper is taken off. The first change
+  stores the old body in `function_body_history` with the run's id as
+  `session_id`; later changes keep that row, and going back to the old body
+  drops it. A new body starts its passing runs from zero.
+- `report{verdict: works|fixed|broken|skipped, summary, problem?}`. **works** and
+  **fixed** are accepted only after `RequiredPasses` (2) passing runs in a row of
+  the current body: a run that throws starts the count from zero; when the function takes arguments, two
+  of them must have different arguments (compared with object keys sorted), so
+  a function that ignores its argument or works only once does not pass.
+  "works" after a change is recorded as `Fixed`. `skipped` needs the problem.
+  After the report no tool answers.
+- One tool at a time per turn (`LiveValidationCall.Gate`): `run_function` reads
+  the body only once it holds the gate, and `report` waits for a run still
+  going, so a pass always belongs to the body that is saved. When the turn ends
+  (report, time, stop), `EndTurn` cancels a tool still running and the engine
+  waits for the gate before the safety net, which compares the saved body with
+  the original rather than trusting the call's state; if the gate never comes
+  free, it says it could not put the body back instead of claiming it did.
 
-**Stopping.** A running round trip can be stopped (`POST /api/roundtrips/{id}/stop`,
-the Stop button). The replay's browser run is ended; a fix that was applied but
-not yet judged is undone; fixes already kept stay (undo them individually).
-Status becomes `Stopped`; "Run again" starts over.
+**Undo.** `POST /api/validations/{id}/revert {resultId}` puts a fixed function's
+old body back (from its history row, else `body_before`) and marks the result
+`undone`. Not while the run is live, and not when the function has changed
+since the fix (edited by hand, or fixed by a later run): that change would be
+lost. A start reserves the owner's slot before its checks
+(`ValidationLive.TryReserve`), so two starts at once cannot both run on the tab. `POST /api/validations/{id}/stop` ends the
+run: an unconfirmed change is undone; a fix already reported stays.
 
-**Start page.** Every replay first opens the round trip's start page: the page
-the recording started on, unless the author changed it ("Start page" →
-Change, `PUT /api/roundtrips/{id}/start-url` with `{ url }`; an empty url goes
-back to the recording's). Use it when the app moved (another host, port or
-environment) or the recorded page was a one-off. Not while running; the
-address must be a full http(s) URL (`roundtrip_sessions.start_url`, '' = the
-recording's).
+**Live feed.** `GET /api/validations/{id}/stream` (SSE) carries
+`__MZ_VAL__ {type, …}` lines: `run-started`, `function-started`, `agent`,
+`tool`, `function-run`, `body-updated`, `report`, `body-reverted`,
+`function-finished`, `limit`, `reconnected`, `connection-lost`, `run-finished`.
 
-**Picture judge.** Off by default: a step the comparison cannot decide becomes
-a question for the author, who compares the pictures. Switched on ("Picture
-judge" on the round-trip page, `PUT /api/roundtrips/{id}/picture-judge` with
-`{ enabled }`; not while running), a model compares the before/after pictures
-first (one call per such step) and the author is asked only when it is unsure
-(`roundtrip_sessions.picture_judge`).
+**Usage and trace.** The agent's calls are ledger rows of kind `validation`
+("validating functions" on the Usage page); the run's cost is their sum. One
+trace per run (kind `validation`), with each function run and its script.
 
-**Recording guideline.** Replays restart from the start page, so recordings should be self-contained: start by creating what you will
-work on. Hovering a few other options before choosing gives the planner a
-contrast choice. The recorder takes a picture at the start and after each
-action (`recording_screenshots`, off with "mask all inputs").
+**Schema.** `validation_runs` (status, start url, origins, note, risk
+acceptance, cost) and `validation_functions` (verdict, summary, problem, runs,
+passing runs, the bodies before and after a fix, undone). On boot, a function
+still `Running` gets its old body back from `function_body_history`, open
+results become `NotReached`, and runs still `Running` become `Failed`.
 
-**When a picture is taken.** Every picture, while recording and while
-replaying, waits until the page is ready for it (`PictureReadiness`): no
-request of any kind in flight (and none in the last 400 ms; websockets, event
-streams, media and requests open over 10 s do not count), the document, its
-fonts and the visible images loaded, no visible loading indicator
-(`aria-busy`, indeterminate progress bar, spinner / loader / skeleton), no
-finite animation running, and the DOM quiet for 300 ms; then two frames are
-painted. At most 15 s: past that the picture is taken anyway and labelled with
-why the page was still busy (a `picture` recording event; a line in the round
-trip's log). While recording, the wait also ends when you act again.
-
-**Storage.** `roundtrip_sessions` (plan, status, results, log),
-`roundtrip_shots` (replay pictures), `function_body_history` (bodies replaced
-by a fix, for undo), `function_profiles` (the author's answers per function).
-
-**Limits.** Replays perform the actions for real, several times. A function
-is exercised with the demonstrated choice and one contrast choice. Clicks
-that fall back to a synthetic event are invisible to the recorder and show up
-as "no effect". State functions are not checked yet.
-
-Unit tests for the comparison engine are in `backend/tests/Mazda.Tests` (see
-[Running and operating the stack](#running-and-operating-the-stack)).
+**Limits.** The agent judges whether the effect is right from the page (and
+pictures); there is no recorded demonstration to compare with. Functions whose
+precondition cannot be reached from the app's pages are `skipped`. Bodies only:
+names, parameters and schemas never change.
 
 ---
 
 ## Trace: where the time goes
 
-Every function check, gather + plan, run and round trip records a trace
+Every function check, gather + plan, run and validation run records a trace
 (`run_traces`, latest 30 per subject). Always on; viewed at `/traces/{id}`,
-linked from the check result, the run page and the round-trip page.
+linked from the check result and the run page.
 API: `GET /api/traces/{id}` (trace + summary), `GET /api/traces?subject={id}`.
 
 **Three layers, one tree.**
@@ -1379,10 +1418,9 @@ Pages:
 
 - **Signature-scoped:** `LibraryPage`, `UploadPage`, `EditorPage` (step 2),
   `InformationalReviewPage` (step 3), `RelationshipsPage` (step 4),
-  `UserFlowsPage` (step 5), `FunctionsPage` (step 6), `LearnPage`
-  (`/signatures/:id/learn`, recordings), `RoundTripPage`
-  (`/signatures/:id/roundtrip`).
-- **Run-scoped:** `RunPage` (step 7, with the failure snapshot and the LLM
+  `UserFlowsPage` (step 5), `FunctionsPage` (step 6), `ValidationPage`
+  (step 7), `LearnPage` (`/signatures/:id/learn`, recordings).
+- **Run-scoped:** `RunPage` (step 8, with the failure snapshot and the LLM
   usage panel), `RunsPage` (history, with tokens and cost per run).
 - `TracePage` (`/traces/:id`), `UsagePage` (`/usage`), `SettingsPage`
   (`/settings`: language model, prices), `McpServerPage`, `StudioPage`,
@@ -1390,7 +1428,7 @@ Pages:
 
 Shared pieces worth knowing: `<Select>` (below), `ImageViewer` (click a
 picture to open it fitted, click again for real size, ← / → through a gallery,
-Esc to close; used for round-trip pictures and the failure snapshot),
+Esc to close; used for the failure snapshot),
 `FailureSnapshot`, and `UsagePanel` (`features/usage`).
 
 `FunctionsPage` shows two panes — state functions above, action functions
@@ -1454,8 +1492,8 @@ PostgreSQL via Npgsql. Tables:
 | `user_settings` | per-user CDP attachment (port + tab `targetId`) |
 | `generations` | one row per run (incl. `forensics_json`, the failure snapshot) |
 | `mcp_tools` | external-agent tool exposures (one `default_prompt`) |
-| `recording_sessions`, `recording_events`, `recording_screenshots` | [Learn by watching](#learn-by-watching-recordings) |
-| `roundtrip_sessions`, `roundtrip_shots`, `function_body_history`, `function_profiles` | [Round trip](#round-trip-check-and-fix-functions-against-a-recording) |
+| `recording_sessions`, `recording_events` | [Learn by watching](#learn-by-watching-recordings) |
+| `validation_runs`, `validation_functions`, `function_body_history` | [Validate](#validate-test-and-fix-each-function-on-the-page) (`function_body_history`: bodies replaced by a fix, for undo) |
 | `run_traces` | [Traces](#trace-where-the-time-goes), latest 30 per subject |
 | `llm_settings` | one installation-wide row: provider, models, keys, prices |
 | `llm_calls` | the [LLM usage](#llm-usage) ledger, one row per model call, never pruned |
@@ -1564,7 +1602,7 @@ cd frontend && npm install && npm run dev     # http://localhost:5173
 ```
 
 **Unit tests** live in `backend/tests/Mazda.Tests` (standalone, not in
-`Mazda.sln`): the round-trip comparison, traces, the body lint, the execute
+`Mazda.sln`): validation, auto-learn, traces, the body lint, the execute
 harness, LLM providers and LLM usage. Without a local .NET SDK:
 
 ```bash
@@ -1595,7 +1633,7 @@ FROM signature_elements
 WHERE "SignatureId" = '<uuid>'
 ORDER BY "Order";
 
--- LLM usage of one run or round trip
+-- LLM usage of one run or validation run
 SELECT purpose, resolved_model, input_tokens, cache_read_tokens,
        cache_write_tokens, output_tokens, cost_usd, cost_source
 FROM llm_calls WHERE subject_id = '<uuid>' ORDER BY "CreatedAt";
@@ -1667,8 +1705,8 @@ ORDER BY "order";
 | **Failure snapshot** | The forensics bundle captured when a step fails: page, DOM, console, network, screenshot. |
 | **Recording** | A session of the user operating the attached tab, captured for learn by watching. |
 | **Episode** | One action and its effects (DOM, network, URL), condensed from a recording's events. |
-| **Round trip** | Replaying a recording through the functions and comparing each step with what the user did; differing functions are fixed. |
-| **Trace** | Where the time of a function check, run or round trip went, down to each body line. |
+| **Validate** | Wizard step 7: an agent runs each function on its own on the live page, checks what it did, and fixes the body; "works" needs two passing runs in a row. |
+| **Trace** | Where the time of a function check, run or validation run went, down to each body line. |
 | **LLM call ledger** | `llm_calls`: every model call with its tokens, cost and what it was for. |
 
 ---

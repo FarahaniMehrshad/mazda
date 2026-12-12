@@ -11,12 +11,12 @@ Notes:
 
 - The `تحفیف` column is misspelled in the data (it should be تخفیف). The prompts keep the
   data's spelling so Mazda can match the column.
-- The data looks like the "Superstore" sample. Product groups are «Furniture»,
-  «Office Supplies» and «Technology», so some filter values are in English.
-- Auto-learn has explored these chart types so far: bar, pie, line, scatter, tree map, and
-  the column-and-line combo. Prompts 1–5, 7–12 and 14–18 stay within them.
-- Prompts 6 (doughnut), 13 (map) and 19–24 go beyond them. A failure there may mean
-  auto-learn has not covered that area yet, rather than a bug.
+- Every prompt needs only what tart's catalogue can do: add a chart card and put columns in
+  its data roles. Prompts that need anything else (filter values, sorting or top N, value
+  labels, the legend, slice percentages, counts, computed columns) were removed.
+- The data roles of each chart type come from the recordings (see `AssignChartField`). No
+  recording has shown the stacked column chart's roles yet, so prompt 9 cannot be planned
+  until one does.
 
 ## Simple: one measure, one dimension
 
@@ -42,29 +42,3 @@ Notes:
 
 12. یک نمودار درختی از فروش دلاری به تفکیک گروه کالا و زیر گروه کالا بساز.
 13. فروش دلاری هر ایالت را روی نقشه نمایش بده.
-14. ده شهری را که بیشترین فروش دلاری را داشته‌اند در یک نمودار ستونی مرتب‌شده نشان بده.
-
-## Filtering
-
-15. فقط برای گروه کالای «Technology»، سود هر زیر گروه کالا را نشان بده.
-16. فروش دلاری مشتریان از نوع «Corporate» را به تفکیک ناحیه نمایش بده.
-
-## Design settings
-
-17. یک نمودار ستونی از فروش دلاری هر ناحیه بساز، عنوانش را «فروش به تفکیک ناحیه» بگذار، برچسب مقادیر را روی ستون‌ها نشان بده و راهنما را پنهان کن.
-18. نمودار دایره‌ای سهم گروه‌های کالا را با درصدها روی برش‌ها و رنگ‌بندی دلخواه بساز.
-
-## Insight questions (the chart type is left to Mazda)
-
-19. کدام محصولات زیان‌ده‌اند؟ آن‌ها را به ترتیب بیشترین زیان نشان بده.
-20. مشتریان کلیدی ما چه کسانی هستند؟ پنج مشتری با بیشترین سود را نشان بده.
-21. کدام نوع ارسال برای کدام ناحیه بیشتر استفاده شده است؟
-
-## Probing limits
-
-These ask for things the app may not support, such as computed columns and two-step analysis.
-They show whether Mazda says so clearly instead of building the wrong chart.
-
-22. میانگین فاصلهٔ تاریخ سفارش تا تاریخ ارسال را برای هر نوع ارسال نشان بده.
-23. حاشیهٔ سود (سود تقسیم بر فروش دلاری) هر زیر گروه کالا را مقایسه کن.
-24. یک داشبورد با سه کارت بساز: روند فروش در زمان، سهم گروه‌های کالا، و ده محصول پرسود.

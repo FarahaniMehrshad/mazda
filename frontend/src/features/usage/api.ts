@@ -72,7 +72,7 @@ export interface UsageSummary {
   recent: LlmCall[];
 }
 
-/** Every call for a run or round trip. `live` refetches while it is still running. */
+/** Every call for one subject (a run, a validation run…). `live` refetches while it is still running. */
 export function useSubjectUsage(subject: string | undefined, refreshKey?: unknown, live = false) {
   return useQuery({
     queryKey: ["usage", "subject", subject, refreshKey],
@@ -132,11 +132,11 @@ export const fmtUsdExact = (n: number | null | undefined) => (n === null || n ==
 
 export const KIND_LABEL: Record<string, string> = {
   run: "runs",
-  roundtrip: "round trips",
   catalogue: "catalogue generation",
   "function-fix": "function fixes",
   "recording-analysis": "recording analysis",
   autolearn: "learning automatically",
+  validation: "validating functions",
   "signature-analysis": "component analysis",
   mcp: "MCP tool runs",
   "connection-test": "connection tests",
@@ -155,7 +155,7 @@ export function costNote(t: Pick<UsageTotals, "reportedCostCalls" | "estimatedCo
   return s || "no cost";
 }
 
-/** Link to what a call was for: its run's page, else its trace (round trips, function checks). */
+/** Link to what a call was for: its run's page, else its trace (validation runs, function checks). */
 export function subjectLink(c: Pick<LlmCall, "kind" | "subjectId" | "traceId">): string | null {
   if (c.subjectId && (c.kind === "run" || c.kind === "mcp")) return `/runs/${c.subjectId}`;
   if (c.traceId) return `/traces/${c.traceId}`;

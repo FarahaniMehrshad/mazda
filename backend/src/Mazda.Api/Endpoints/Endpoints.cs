@@ -9,8 +9,8 @@ using Mazda.Application.Modules.Mcp;
 using Mazda.Application.Modules.Cdp;
 using Mazda.Application.Modules.Recordings;
 using Mazda.Application.Modules.Signatures;
-using Mazda.Application.Modules.RoundTrip;
 using Mazda.Application.Modules.AutoLearn;
+using Mazda.Application.Modules.Validation;
 using Mazda.Infrastructure.Llm;
 
 namespace Mazda.Api.Endpoints;
@@ -208,7 +208,7 @@ public static class Endpoints
         gens.MapPost("/{id:guid}/execute", async (Guid id, ISender s) =>
             (await s.Send(new ExecuteRunCommand(id))).ToHttp());
 
-        // Where the time went: one trace, or the traces about a subject (function, generation, round trip).
+        // Where the time went: one trace, or the traces about a subject (function, generation, validation run).
         var traces = app.MapGroup("/api/traces").RequireAuthorization().WithTags("Traces");
         traces.MapGet("/{id:guid}", async (Guid id, ISender s) =>
             (await s.Send(new Mazda.Application.Modules.Traces.GetTraceQuery(id))).ToHttp());
@@ -289,47 +289,13 @@ public static class Endpoints
 
         sigs.MapPost("/{id:guid}/recordings", async (Guid id, [FromBody] StartRecordingBody body, ISender s) =>
             (await s.Send(new StartRecordingCommand(
-                id, body.Label, body.Intent, body.AllowedOrigins, body.CaptureBodies ?? true, body.MaskAllInputs ?? false,
-                body.CaptureScreenshots ?? true))).ToHttp());
+                id, body.Label, body.Intent, body.AllowedOrigins, body.CaptureBodies ?? true, body.MaskAllInputs ?? false))).ToHttp());
 
         // Analyze several (default: all completed) recordings of the signature
         // together → one consolidated proposal. fresh = ignore elements learned
         // from earlier recordings, so apply can replace them.
         sigs.MapPost("/{id:guid}/recordings/analyze", async (Guid id, [FromBody] AnalyzeRecordingsBody? body, ISender s) =>
             (await s.Send(new AnalyzeSignatureRecordingsCommand(id, body?.RecordingIds, body?.Fresh ?? false))).ToHttp());
-
-        // ── Round trip: replay a recording through the functions, compare, fix ──
-        sigs.MapGet("/{id:guid}/roundtrips", async (Guid id, ISender s) =>
-            (await s.Send(new ListRoundTripsQuery(id))).ToHttp());
-        // Rebuilds the plan from the recording (one model call); nothing runs until confirm.
-        sigs.MapPost("/{id:guid}/roundtrips", async (Guid id, [FromBody] StartRoundTripBody body, ISender s) =>
-            (await s.Send(new StartRoundTripCommand(id, body.RecordingId))).ToHttp());
-
-        var rts = app.MapGroup("/api/roundtrips").RequireAuthorization().WithTags("RoundTrips");
-        rts.MapGet("/{rid:guid}", async (Guid rid, ISender s) =>
-            (await s.Send(new GetRoundTripQuery(rid))).ToHttp());
-        rts.MapPut("/{rid:guid}/plan", async (Guid rid, [FromBody] RoundTripPlanBody body, ISender s) =>
-            (await s.Send(new UpdateRoundTripPlanCommand(rid, body.Steps ?? new()))).ToHttp());
-        // The page every replay opens first; an empty url goes back to the recording's start page.
-        rts.MapPut("/{rid:guid}/start-url", async (Guid rid, [FromBody] StartUrlBody body, ISender s) =>
-            (await s.Send(new SetRoundTripStartUrlCommand(rid, body.Url))).ToHttp());
-        // Whether a model judges the pictures of steps the comparison cannot decide (off by default).
-        rts.MapPut("/{rid:guid}/picture-judge", async (Guid rid, [FromBody] PictureJudgeBody body, ISender s) =>
-            (await s.Send(new SetRoundTripPictureJudgeCommand(rid, body.Enabled))).ToHttp());
-        // Starts replays that perform the plan's actions for real; `confirmed` is the author's go-ahead.
-        rts.MapPost("/{rid:guid}/confirm", async (Guid rid, [FromBody] ConfirmBody body, ISender s) =>
-            (await s.Send(new ConfirmRoundTripCommand(rid, body.Confirmed))).ToHttp());
-        rts.MapPost("/{rid:guid}/stop", async (Guid rid, ISender s) =>
-            (await s.Send(new StopRoundTripCommand(rid))).ToHttp());
-        rts.MapPost("/{rid:guid}/plan-change", async (Guid rid, [FromBody] PlanChangeBody body, ISender s) =>
-            (await s.Send(new DecidePlanChangeCommand(rid, body.Accept))).ToHttp());
-        rts.MapPost("/{rid:guid}/answers", async (Guid rid, [FromBody] AnswerBody body, ISender s) =>
-            (await s.Send(new AnswerRoundTripQuestionCommand(rid, body.Step, body.Same))).ToHttp());
-        rts.MapPost("/{rid:guid}/revert", async (Guid rid, [FromBody] RevertBody body, ISender s) =>
-            (await s.Send(new RevertRoundTripFixCommand(rid, body.Function))).ToHttp());
-        // side = demo | replay; phase = before | after; run optional (defaults to the step's last judged replay).
-        rts.MapGet("/{rid:guid}/shots/{side}/{step:int}/{phase}", async (Guid rid, string side, int step, string phase, [FromQuery] int? run, ISender s) =>
-            (await s.Send(new GetRoundTripShotQuery(rid, side, step, phase, run))).ToHttp());
 
         // ── "Learn automatically" ─────────────────────────────────
         // Start: the author accepts responsibility and picks the minutes; the
@@ -352,6 +318,29 @@ public static class Endpoints
         // The run's recordings stay.
         auto.MapDelete("/{rid:guid}", async (Guid rid, ISender s) =>
             (await s.Send(new DeleteAutoLearnRunCommand(rid))).ToHttp());
+
+        // ── "Validate" ───────────────────────────────────────────
+        // Start: the author accepts responsibility; one agent call per function
+        // runs it in the attached tab through the run's MCP endpoint (served on
+        // the auto-learn route, Mcp/AutoLearnMcp.cs), checks what it did and
+        // fixes its body. Progress is the SSE stream below.
+        sigs.MapGet("/{id:guid}/validations", async (Guid id, ISender s) =>
+            (await s.Send(new ListValidationsQuery(id))).ToHttp());
+        sigs.MapPost("/{id:guid}/validations", async (Guid id, [FromBody] StartValidationBody body, ISender s) =>
+            (await s.Send(new StartValidationCommand(id, body.FunctionIds, body.Hint, body.AcceptRisk ?? false, body.AllowedOrigins))).ToHttp());
+
+        var vals = app.MapGroup("/api/validations").RequireAuthorization().WithTags("Validation");
+        vals.MapGet("/{vid:guid}", async (Guid vid, ISender s) =>
+            (await s.Send(new GetValidationQuery(vid))).ToHttp());
+        // Ends the run; a fix not yet confirmed by two passing runs is undone.
+        vals.MapPost("/{vid:guid}/stop", async (Guid vid, ISender s) =>
+            (await s.Send(new StopValidationCommand(vid))).ToHttp());
+        // Undoes one fix the run kept (by the function result's id).
+        vals.MapPost("/{vid:guid}/revert", async (Guid vid, [FromBody] RevertValidationBody body, ISender s) =>
+            (await s.Send(new RevertValidationFixCommand(vid, body.ResultId))).ToHttp());
+        // Fixes it kept stay.
+        vals.MapDelete("/{vid:guid}", async (Guid vid, ISender s) =>
+            (await s.Send(new DeleteValidationCommand(vid))).ToHttp());
 
         var recs = app.MapGroup("/api/recordings").RequireAuthorization().WithTags("Recordings");
 
@@ -391,17 +380,6 @@ public static class Endpoints
                 StreamRegistryAsync(id, registry, ctx, ct))
             .WithTags("Generations");
 
-        // Live recorder feed — same transport, keyed by recording id. Lines are
-        // `__MZ_REC__ {json}` compact events (bodies stripped). Only feeds the
-        // recorder host registered are streamed: an unknown or already-evicted
-        // id gets an immediate `end` (the client then reads the stored
-        // recording) instead of allocating an empty feed that never ends.
-        // Live round-trip progress, same transport as runs and recordings.
-        app.MapGet("/api/roundtrips/{rid:guid}/stream",
-            (Guid rid, IExecutionRegistry registry, HttpContext ctx, CancellationToken ct) =>
-                StreamRegistryAsync(rid, registry, ctx, ct, requireKnown: true))
-            .WithTags("RoundTrips");
-
         // Live auto-learn progress: `__MZ_AL__ {type, …}` lines (task-started,
         // task-recording, agent, tool, finish, analysis, task-finished, run-finished).
         app.MapGet("/api/autolearn/{rid:guid}/stream",
@@ -409,6 +387,18 @@ public static class Endpoints
                 StreamRegistryAsync(rid, registry, ctx, ct, requireKnown: true))
             .WithTags("AutoLearn");
 
+        // Live validation progress: `__MZ_VAL__ {type, …}` lines (run-started, function-started,
+        // agent, tool, function-run, body-updated, report, body-reverted, function-finished, run-finished).
+        app.MapGet("/api/validations/{vid:guid}/stream",
+            (Guid vid, IExecutionRegistry registry, HttpContext ctx, CancellationToken ct) =>
+                StreamRegistryAsync(vid, registry, ctx, ct, requireKnown: true))
+            .WithTags("Validation");
+
+        // Live recorder feed — same transport, keyed by recording id. Lines are
+        // `__MZ_REC__ {json}` compact events (bodies stripped). Only feeds the
+        // recorder host registered are streamed: an unknown or already-evicted
+        // id gets an immediate `end` (the client then reads the stored
+        // recording) instead of allocating an empty feed that never ends.
         app.MapGet("/api/recordings/{rid:guid}/stream",
             (Guid rid, IExecutionRegistry registry, HttpContext ctx, CancellationToken ct) =>
                 StreamRegistryAsync(rid, registry, ctx, ct, requireKnown: true))
@@ -453,20 +443,13 @@ public static class Endpoints
     // is nothing static to bind to.
     public record TestFunctionBody(string? ArgsJson);
     public record AttachTabBody(string TargetId);
-    public record StartRoundTripBody(Guid RecordingId);
-    public record RoundTripPlanBody(List<PlanStepModel>? Steps);
-    public record StartUrlBody(string? Url);
-    public record PictureJudgeBody(bool Enabled);
-    public record ConfirmBody(bool Confirmed);
-    public record PlanChangeBody(bool Accept);
-    public record AnswerBody(int Step, bool Same);
-    public record RevertBody(string Function);
     public record CdpPortBody(int Port);
-    public record StartRecordingBody(string? Label, string? Intent, IReadOnlyList<string>? AllowedOrigins, bool? CaptureBodies, bool? MaskAllInputs,
-        bool? CaptureScreenshots = null);
+    public record StartRecordingBody(string? Label, string? Intent, IReadOnlyList<string>? AllowedOrigins, bool? CaptureBodies, bool? MaskAllInputs);
     public record ApplyRecordingBody(IReadOnlyList<string>? AcceptedSelectors, bool? EnrichExisting, bool? ApplyFlows, bool? ReplaceLearned);
     public record StartAutoLearnBody(int? Minutes, string? Focus, bool? AcceptRisk, IReadOnlyList<string>? AllowedOrigins);
     public record ApplyAutoLearnBody(IReadOnlyList<Guid>? SectionIds, string? Area);
+    public record StartValidationBody(IReadOnlyList<Guid>? FunctionIds, string? Hint, bool? AcceptRisk, IReadOnlyList<string>? AllowedOrigins);
+    public record RevertValidationBody(Guid ResultId);
     public record AnalyzeRecordingsBody(IReadOnlyList<Guid>? RecordingIds, bool? Fresh);
     public record UpdateRecordingBody(string? Label, bool? UseForGrounding, string? Intent);
     public record FixFunctionBody(

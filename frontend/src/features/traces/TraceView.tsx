@@ -206,7 +206,7 @@ function Source({ data, body, line, onLine, onBody }: {
         <div className="mz-eyebrow">SOURCE</div>
         <Select value={body} onChange={onBody} ariaLabel="Function" style={{ minWidth: 220 }}
           options={versions.map(([k, v]) => {
-            // The same function can appear in several versions (a round trip fixes bodies as it goes).
+            // The same function can appear in several versions (a validation run fixes bodies as it goes).
             const label = v.fn + (versions.filter(([, x]) => x.fn === v.fn).length > 1 ? ` (version ${k.split("@")[1]})` : "");
             return { value: k, label, text: label };
           })} />

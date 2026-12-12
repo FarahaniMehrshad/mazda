@@ -32,8 +32,9 @@ import { ApiError } from "@/shared/api/client";
  * per-function edit lets the author fix up individual bodies without
  * losing the rest.
  *
- * Once the catalogue is in place, Continue → routes to the Run page (step
- * 7), which is where the user turns a prompt into a plan and executes it.
+ * Once the catalogue is in place, Continue → routes to the Validate page
+ * (step 7), where an agent runs each function on the page and fixes it, and
+ * from there to Run (step 8).
  */
 export function FunctionsPage() {
   const { id } = useParams<{ id: string }>();
@@ -107,7 +108,7 @@ export function FunctionsPage() {
           </div>
           <div style={{ display: "flex", gap: 10 }}>
             <BtnGhost onClick={() => navigate(`/signatures/${id}/learn`)}>Learn by watching</BtnGhost>
-            <BtnGhost onClick={() => navigate(`/signatures/${id}/roundtrip`)}>Check against a recording</BtnGhost>
+            <BtnGhost onClick={() => navigate(`/signatures/${id}/validate`)}>Validate functions</BtnGhost>
             <BtnGhost onClick={() => setEditing("new")}>+ Add function</BtnGhost>
             <BtnPrimary onClick={onGenerate} disabled={generate.isPending}>
               {generate.isPending ? "Regenerating…" : fns.data && fns.data.length > 0 ? "Regenerate all" : "Generate catalogue"}
@@ -159,7 +160,7 @@ export function FunctionsPage() {
 
         {fns.data && fns.data.length > 0 && (
           <div style={{ marginTop: 40, display: "flex", justifyContent: "flex-end" }}>
-            <BtnPrimary onClick={() => navigate(`/signatures/${id}/run`)}>Continue to Run →</BtnPrimary>
+            <BtnPrimary onClick={() => navigate(`/signatures/${id}/validate`)}>Continue to Validate →</BtnPrimary>
           </div>
         )}
         </div>

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mazda.Application.Modules.AutoLearn;
+using Mazda.Application.Modules.Validation;
 
 namespace Mazda.Api.Mcp;
 
@@ -25,11 +26,17 @@ public static class AutoLearnMcp
             .AllowAnonymous().ExcludeFromDescription();
     }
 
-    private static async Task<IResult> HandlePost(Guid runId, HttpContext ctx, AutoLearnLive live, AutoLearnToolbox toolbox, CancellationToken ct)
+    /// <summary>
+    /// Serves an auto-learn run or a validation run: the bridge knows only this
+    /// route, so the token decides which run's tools answer.
+    /// </summary>
+    private static async Task<IResult> HandlePost(Guid runId, HttpContext ctx, AutoLearnLive live, AutoLearnToolbox toolbox,
+        ValidationLive validations, ValidationToolbox validationTools, CancellationToken ct)
     {
         var bearer = BearerOf(ctx);
+        var server = ServerFor(runId, bearer, live, toolbox, validations, validationTools);
         // Nothing, not even the tool list, without the running task's token.
-        if (live.Authorize(runId, bearer) is null)
+        if (server is null)
             return Results.Json(McpServer.ErrorResponse(null, -32001, "Unauthorized: no task of this run is running with that token."),
                 statusCode: StatusCodes.Status401Unauthorized);
 
@@ -41,14 +48,31 @@ public static class AutoLearnMcp
         {
             var answers = new JsonArray();
             foreach (var item in batch)
-                if (await DispatchAsync(runId, bearer, item, toolbox, ct) is { } a) answers.Add(a);
+                if (await DispatchAsync(item, server, ct) is { } a) answers.Add(a);
             return answers.Count == 0 ? Results.StatusCode(StatusCodes.Status202Accepted) : Results.Json(answers);
         }
-        var one = await DispatchAsync(runId, bearer, root, toolbox, ct);
+        var one = await DispatchAsync(root, server, ct);
         return one is null ? Results.StatusCode(StatusCodes.Status202Accepted) : Results.Json(one);
     }
 
-    internal static async Task<JsonNode?> DispatchAsync(Guid runId, string? bearer, JsonNode? msg, AutoLearnToolbox toolbox, CancellationToken ct)
+    /// <summary>One run's tools: its list, and how a call is answered.</summary>
+    internal sealed record ToolServer(Func<JsonArray> Tools, Func<string, JsonObject?, CancellationToken, Task<ToolReply>> Call);
+
+    /// <summary>The tools of the run the token belongs to, or null when it belongs to none.</summary>
+    internal static ToolServer? ServerFor(Guid runId, string? bearer, AutoLearnLive live, AutoLearnToolbox toolbox,
+        ValidationLive validations, ValidationToolbox validationTools)
+    {
+        if (validations.Authorize(runId, bearer) is not null)
+            return new ToolServer(ValidationToolbox.Tools, (name, args, ct) => validationTools.CallAsync(runId, bearer, name, args, ct));
+        if (live.Authorize(runId, bearer) is not null)
+            return new ToolServer(AutoLearnToolbox.Tools, (name, args, ct) => toolbox.CallAsync(runId, bearer, name, args, ct));
+        return null;
+    }
+
+    internal static Task<JsonNode?> DispatchAsync(Guid runId, string? bearer, JsonNode? msg, AutoLearnToolbox toolbox, CancellationToken ct)
+        => DispatchAsync(msg, new ToolServer(AutoLearnToolbox.Tools, (name, args, c) => toolbox.CallAsync(runId, bearer, name, args, c)), ct);
+
+    internal static async Task<JsonNode?> DispatchAsync(JsonNode? msg, ToolServer server, CancellationToken ct)
     {
         if (msg is not JsonObject obj) return McpServer.ErrorResponse(null, -32600, "Invalid Request");
         var id = obj["id"];
@@ -62,12 +86,12 @@ public static class AutoLearnMcp
                 case "initialize":
                     return McpServer.Ok(id, Initialize(obj["params"]));
                 case "tools/list":
-                    return McpServer.Ok(id, new JsonObject { ["tools"] = AutoLearnToolbox.Tools() });
+                    return McpServer.Ok(id, new JsonObject { ["tools"] = server.Tools() });
                 case "tools/call":
                 {
                     var p = obj["params"] as JsonObject;
                     var name = p?["name"] is JsonValue nv && nv.TryGetValue<string>(out var n) ? n : "";
-                    var reply = await toolbox.CallAsync(runId, bearer, name, p?["arguments"] as JsonObject, ct);
+                    var reply = await server.Call(name, p?["arguments"] as JsonObject, ct);
                     var content = new JsonArray { new JsonObject { ["type"] = "text", ["text"] = reply.Text } };
                     if (reply.Image is { Length: > 0 } image)
                         content.Add(new JsonObject { ["type"] = "image", ["data"] = Convert.ToBase64String(image), ["mimeType"] = "image/jpeg" });
@@ -105,7 +129,7 @@ public static class AutoLearnMcp
             ["protocolVersion"] = version,
             ["capabilities"] = new JsonObject { ["tools"] = new JsonObject { ["listChanged"] = false } },
             ["serverInfo"] = new JsonObject { ["name"] = AutoLearnToolbox.ServerName, ["version"] = "1.0.0" },
-            ["instructions"] = "Browser tools for one Mazda task. Call snapshot first; call finish when done.",
+            ["instructions"] = "Browser tools for one Mazda task. The task's prompt says how to end it.",
         };
     }
 

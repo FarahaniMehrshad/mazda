@@ -1,7 +1,7 @@
 namespace Mazda.Application.Common.Tracing;
 
 /// <summary>
-/// Where time goes in one operation (a function check, a gather, a run, a round trip).
+/// Where time goes in one operation (a function check, a gather, a run, a validation run).
 ///
 /// A flat list of nodes with parent links. Every node has an absolute start
 /// (Unix ms) and a duration; a node's own ("self") time is its duration minus

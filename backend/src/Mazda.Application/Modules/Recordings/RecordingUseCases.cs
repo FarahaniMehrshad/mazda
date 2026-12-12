@@ -102,8 +102,7 @@ public record StartRecordingCommand(
     string? Intent,
     IReadOnlyList<string>? AllowedOrigins,
     bool CaptureBodies = true,
-    bool MaskAllInputs = false,
-    bool CaptureScreenshots = true) : IRequest<Result<RecordingDto>>;
+    bool MaskAllInputs = false) : IRequest<Result<RecordingDto>>;
 
 public class StartRecordingValidator : AbstractValidator<StartRecordingCommand>
 {
@@ -124,6 +123,7 @@ public class StartRecordingHandler(
     IUserSettingsRepository userSettings,
     ICdpClient cdp,
     Mazda.Application.Modules.AutoLearn.IAutoLearnRepository autoLearn,
+    Mazda.Application.Modules.Validation.ValidationLive validations,
     ICurrentUser me,
     IUnitOfWork uow) : IRequestHandler<StartRecordingCommand, Result<RecordingDto>>
 {
@@ -143,6 +143,10 @@ public class StartRecordingHandler(
         if (await autoLearn.FindLiveForOwnerAsync(owner, ct) is { Status: Mazda.Domain.Modules.AutoLearn.AutoLearnStatus.Running })
             return Result.Failure<RecordingDto>(Error.Conflict(
                 "Mazda is learning this tab automatically. Stop that run before recording yourself."));
+        // The validation agent runs functions in the tab; a recording would capture them.
+        if (validations.IsLiveForOwner(owner))
+            return Result.Failure<RecordingDto>(Error.Conflict(
+                "Mazda is validating functions in this tab. Stop that run before recording yourself."));
         if (await RecordingStarter.ActiveConflictAsync(recordings, host, owner, ct) is { } busy)
             return Result.Failure<RecordingDto>(Error.Conflict(busy));
 
@@ -180,7 +184,7 @@ public class StartRecordingHandler(
 
         var session = await RecordingStarter.StartAsync(recordings, host, uow, new RecordingStart(
             owner, sig.Id, target, startUrl, origins, cmd.Label, cmd.Intent,
-            cmd.CaptureBodies, cmd.MaskAllInputs, cmd.CaptureScreenshots), ct);
+            cmd.CaptureBodies, cmd.MaskAllInputs), ct);
         return Result.Success(session.ToDto());
     }
 }
@@ -196,7 +200,6 @@ public sealed record RecordingStart(
     string? Intent,
     bool CaptureBodies = true,
     bool MaskAllInputs = false,
-    bool CaptureScreenshots = true,
     RecordingLimits? Limits = null,
     bool TrustSyntheticSelect = false,
     Guid? AutoLearnSectionId = null);
@@ -238,7 +241,6 @@ public static class RecordingStarter
         await uow.SaveChangesAsync(ct);
 
         host.Start(new RecordingStartSpec(session.Id, start.Target, start.AllowedOrigins, start.CaptureBodies, start.MaskAllInputs,
-            CaptureScreenshots: start.CaptureScreenshots && !start.MaskAllInputs,
             Limits: start.Limits,
             TrustSyntheticSelect: start.TrustSyntheticSelect));
         return session;

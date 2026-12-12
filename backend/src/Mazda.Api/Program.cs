@@ -294,49 +294,7 @@ using (var scope = app.Services.CreateScope())
         CREATE INDEX IF NOT EXISTS ix_recording_events_session_seq
             ON recording_events(session_id, seq);
 
-        -- The page after each demonstrated action (and at the start), for round-trip checks.
-        CREATE TABLE IF NOT EXISTS recording_screenshots (
-            session_id  uuid        NOT NULL REFERENCES recording_sessions("Id") ON DELETE CASCADE,
-            action_key  varchar(80) NOT NULL,
-            jpeg_b64    text        NOT NULL,
-            PRIMARY KEY (session_id, action_key)
-        );
-
-        -- Round trip: a recording replayed through the function catalogue, compared, fixed.
-        -- Base-entity columns ("Id"/"CreatedAt"/"UpdatedAt") keep EF's PascalCase, the rest is snake_case.
-        CREATE TABLE IF NOT EXISTS roundtrip_sessions (
-            "Id"                      uuid         PRIMARY KEY,
-            owner_id                  uuid         NOT NULL,
-            signature_id              uuid         NOT NULL REFERENCES signatures("Id") ON DELETE CASCADE,
-            recording_id              uuid         NOT NULL,
-            status                    varchar(20)  NOT NULL,
-            plan_json                 text         NOT NULL DEFAULT '',
-            pending_plan_change_json  text         NOT NULL DEFAULT '',
-            result_json               text         NOT NULL DEFAULT '',
-            log_json                  text         NOT NULL DEFAULT '',
-            error                     text         NOT NULL DEFAULT '',
-            "CreatedAt"               timestamptz  NOT NULL DEFAULT NOW(),
-            "UpdatedAt"               timestamptz  NOT NULL DEFAULT NOW()
-        );
-        CREATE INDEX IF NOT EXISTS ix_roundtrip_sessions_signature
-            ON roundtrip_sessions(signature_id, "CreatedAt");
-        -- The page every replay opens first; '' = where the recording started.
-        ALTER TABLE roundtrip_sessions
-            ADD COLUMN IF NOT EXISTS start_url varchar(2000) NOT NULL DEFAULT '';
-        -- Ask the picture judge about steps the comparison cannot decide; off = ask the author.
-        ALTER TABLE roundtrip_sessions
-            ADD COLUMN IF NOT EXISTS picture_judge boolean NOT NULL DEFAULT FALSE;
-
-        CREATE TABLE IF NOT EXISTS roundtrip_shots (
-            session_id  uuid         NOT NULL REFERENCES roundtrip_sessions("Id") ON DELETE CASCADE,
-            run         integer      NOT NULL,
-            step        integer      NOT NULL,
-            phase       varchar(10)  NOT NULL,
-            jpeg_b64    text         NOT NULL,
-            PRIMARY KEY (session_id, run, step, phase)
-        );
-
-        -- Bodies replaced by an automatic fix, so the author can revert.
+        -- Bodies replaced by an automatic fix (a validation run; session_id = its id), so the author can undo it.
         CREATE TABLE IF NOT EXISTS function_body_history (
             "Id"          uuid         PRIMARY KEY,
             function_id   uuid         NOT NULL REFERENCES signature_functions("Id") ON DELETE CASCADE,
@@ -350,16 +308,7 @@ using (var scope = app.Services.CreateScope())
         CREATE INDEX IF NOT EXISTS ix_function_body_history_function
             ON function_body_history(function_id, "CreatedAt");
 
-        -- The author's answers about a function's differences ("same result" / "not the same").
-        CREATE TABLE IF NOT EXISTS function_profiles (
-            function_id    uuid         PRIMARY KEY REFERENCES signature_functions("Id") ON DELETE CASCADE,
-            signature_id   uuid         NOT NULL,
-            accepted_json  text         NOT NULL DEFAULT '[]',
-            rejected_json  text         NOT NULL DEFAULT '[]',
-            updated_at     timestamptz  NOT NULL DEFAULT NOW()
-        );
-
-        -- Where the time went in one operation (function check, gather + plan, run, round trip).
+        -- Where the time went in one operation (function check, gather + plan, run, validation run).
         CREATE TABLE IF NOT EXISTS run_traces (
             "Id"          uuid         PRIMARY KEY,
             owner_id      uuid         NOT NULL REFERENCES users("Id") ON DELETE CASCADE,
@@ -447,6 +396,71 @@ using (var scope = app.Services.CreateScope())
                explored_at = COALESCE(explored_at, NOW()),
                finished_at = NOW()
          WHERE status IN ('Running', 'Analyzing');
+
+        -- "Validate": an agent runs each catalogue function on its own in the
+        -- attached tab, checks what it did and fixes the body when it did not.
+        CREATE TABLE IF NOT EXISTS validation_runs (
+            "Id"              uuid          PRIMARY KEY,
+            owner_id          uuid          NOT NULL,
+            signature_id      uuid          NOT NULL REFERENCES signatures("Id") ON DELETE CASCADE,
+            status            varchar(20)   NOT NULL,
+            start_url         varchar(2000) NOT NULL DEFAULT '',
+            allowed_origins   text          NOT NULL DEFAULT '[]',
+            hint              text          NOT NULL DEFAULT '',
+            risk_accepted_at  timestamptz   NOT NULL DEFAULT NOW(),
+            cost_usd          numeric(18,8) NOT NULL DEFAULT 0,
+            error             text          NOT NULL DEFAULT '',
+            started_at        timestamptz   NOT NULL DEFAULT NOW(),
+            finished_at       timestamptz   NULL,
+            "CreatedAt"       timestamptz   NOT NULL DEFAULT NOW(),
+            "UpdatedAt"       timestamptz   NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS ix_validation_runs_signature ON validation_runs(signature_id, "CreatedAt");
+        CREATE INDEX IF NOT EXISTS ix_validation_runs_owner_status ON validation_runs(owner_id, status);
+
+        CREATE TABLE IF NOT EXISTS validation_functions (
+            "Id"            uuid          PRIMARY KEY,
+            run_id          uuid          NOT NULL REFERENCES validation_runs("Id") ON DELETE CASCADE,
+            function_id     uuid          NOT NULL,
+            name            varchar(120)  NOT NULL DEFAULT '',
+            kind            varchar(10)   NOT NULL DEFAULT '',
+            ordinal         integer       NOT NULL DEFAULT 0,
+            verdict         varchar(20)   NOT NULL DEFAULT 'Pending',
+            summary         text          NOT NULL DEFAULT '',
+            problem         text          NOT NULL DEFAULT '',
+            runs            integer       NOT NULL DEFAULT 0,
+            passing_runs    integer       NOT NULL DEFAULT 0,
+            body_before     text          NOT NULL DEFAULT '',
+            body_after      text          NOT NULL DEFAULT '',
+            undone          boolean       NOT NULL DEFAULT FALSE,
+            started_at      timestamptz   NULL,
+            finished_at     timestamptz   NULL,
+            "CreatedAt"     timestamptz   NOT NULL DEFAULT NOW(),
+            "UpdatedAt"     timestamptz   NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS ix_validation_functions_run ON validation_functions(run_id, ordinal);
+
+        -- A validation is driven from inside the API: one still marked live
+        -- after a restart has nothing behind it. A body changed by the function
+        -- being validated was never confirmed: put the old one back.
+        UPDATE signature_functions sf
+           SET body = h.body, "UpdatedAt" = NOW()
+          FROM validation_functions vf
+          JOIN function_body_history h ON h.session_id = vf.run_id AND h.function_id = vf.function_id
+         WHERE vf.verdict = 'Running' AND sf."Id" = vf.function_id;
+        DELETE FROM function_body_history h
+         USING validation_functions vf
+         WHERE vf.verdict = 'Running' AND h.session_id = vf.run_id AND h.function_id = vf.function_id;
+        UPDATE validation_functions
+           SET verdict = 'NotReached',
+               problem = 'The API restarted while this function was being validated.',
+               finished_at = NOW()
+         WHERE verdict IN ('Pending', 'Running');
+        UPDATE validation_runs
+           SET status = 'Failed',
+               error  = 'The API restarted while this validation was going.',
+               finished_at = NOW()
+         WHERE status = 'Running';
 
         -- A recorder is an in-process child of the API. If the API went down
         -- mid-session the process died with it, so any session still marked
@@ -632,6 +646,7 @@ if (app.Environment.IsDevelopment())
 app.Lifetime.ApplicationStopping.Register(() =>
 {
     app.Services.GetRequiredService<Mazda.Application.Modules.AutoLearn.AutoLearnLive>().CancelAll();
+    app.Services.GetRequiredService<Mazda.Application.Modules.Validation.ValidationLive>().CancelAll();
     app.Services.GetRequiredService<Mazda.Application.Common.Abstractions.IRecordingHost>().StopAll();
 });
 

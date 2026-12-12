@@ -120,7 +120,8 @@ export interface RelationshipGraph {
   }>;
 }
 
-export type GenerationStatus = "Pending" | "Generating" | "Ready" | "Failed";
+/** Declined: the planner made no plan on purpose (failureReason says why); nothing ran. */
+export type GenerationStatus = "Pending" | "Generating" | "Ready" | "Failed" | "Declined";
 export type ExecutionStatus = "Idle" | "Running" | "Passed" | "FailedTest" | "Errored" | "Cancelled";
 
 export interface McpToolDto {
@@ -514,4 +515,50 @@ export interface AutoLearnApplyResultDto {
   addedEdges: number;
   functionsStale: boolean;
   errors: string[];
+}
+
+// ── Validate (step 7) ───────────────────────────────────────────────
+
+export type ValidationStatus = "Running" | "Completed" | "Failed" | "Stopped";
+export type FunctionVerdict = "Pending" | "Running" | "Works" | "Fixed" | "Broken" | "Skipped" | "NotReached";
+
+/** One function's result in a validation run. */
+export interface FunctionValidationDto {
+  id: string;
+  functionId: string;
+  name: string;
+  kind: "state" | "action";
+  ordinal: number;
+  verdict: FunctionVerdict;
+  /** The agent's account: what it ran and what it saw. */
+  summary: string;
+  /** What is wrong, why it was skipped, or why Mazda ended it. */
+  problem: string;
+  runs: number;
+  /** Passing runs of the final body. */
+  passingRuns: number;
+  /** For Fixed: the body before and after the fix. */
+  bodyBefore: string;
+  bodyAfter: string;
+  /** The author undid the fix. */
+  undone: boolean;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface ValidationRunDto {
+  id: string;
+  signatureId: string;
+  status: ValidationStatus;
+  startUrl: string;
+  allowedOrigins: string[];
+  hint: string;
+  costUsd: number;
+  error: string;
+  createdAt: string;
+  startedAt: string;
+  finishedAt: string | null;
+  /** The engine is running it right now. */
+  live: boolean;
+  functions: FunctionValidationDto[];
 }
