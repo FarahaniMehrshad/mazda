@@ -29,6 +29,7 @@ import {
 } from "./api";
 import { ApiError } from "@/shared/api/client";
 import type { RelationshipGraph } from "@/shared/api/types";
+import { ModeSwitch } from "./WizardBar";
 import { useStepNavigator } from "@/shared/components/useStepNavigator";
 
 // Wider nodes than the user-flows graph because relationship labels embed
@@ -324,7 +325,10 @@ export function RelationshipsPage() {
           overflow: "hidden",
         }}
       >
-        <StepIndicator step={4} onStepClick={onStepClick} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+          <StepIndicator step={4} onStepClick={onStepClick} />
+          {signature && <ModeSwitch sig={signature} step={4} />}
+        </div>
         <div
           style={{
             display: "grid",

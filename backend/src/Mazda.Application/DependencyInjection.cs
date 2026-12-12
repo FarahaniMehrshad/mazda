@@ -24,9 +24,15 @@ public static class DependencyInjection
         // "Learn automatically": the runs live in this process, and the MCP tools the agent drives the tab with.
         services.AddSingleton<Mazda.Application.Modules.AutoLearn.AutoLearnLive>();
         services.AddSingleton<Mazda.Application.Common.Usage.SubscriptionUsageMonitor>();
+        // The LLM calls waiting for an answer, so pages can show that Mazda is working.
+        services.AddSingleton<Mazda.Application.Common.Usage.LlmActivity>();
+        // Plans and runs the author can stop from the Run page.
+        services.AddSingleton<Mazda.Application.Modules.Generations.RunStops>();
         services.AddSingleton<Mazda.Application.Modules.AutoLearn.AutoLearnToolbox>();
         services.AddSingleton<Mazda.Application.Modules.Validation.ValidationLive>();
         services.AddSingleton<Mazda.Application.Modules.Validation.ValidationToolbox>();
+        // AutoPilot: learning from each recording by itself, in the background.
+        services.AddSingleton<Mazda.Application.Modules.Recordings.AutoPilotLearning>();
         return services;
     }
 }

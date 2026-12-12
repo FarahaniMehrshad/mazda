@@ -171,7 +171,8 @@ public class PlanRunHandler(
     ICdpClient cdp,
     ITraceStore traces,
     ICurrentUser me,
-    IUnitOfWork uow) : IRequestHandler<PlanRunCommand, Result<GenerationDto>>
+    IUnitOfWork uow,
+    RunStops stops) : IRequestHandler<PlanRunCommand, Result<GenerationDto>>
 {
     public async Task<Result<GenerationDto>> Handle(PlanRunCommand cmd, CancellationToken ct)
     {
@@ -199,6 +200,10 @@ public class PlanRunHandler(
         LlmUsageContext.SetSubject(LlmUsageKinds.Run, gen.Id, cmd.Prompt.Length > 120 ? cmd.Prompt[..120] + "…" : cmd.Prompt);
         var trace = TraceContext.Begin("plan", "gather + plan: " + (cmd.Prompt.Length > 80 ? cmd.Prompt[..80] + "…" : cmd.Prompt));
         var root = trace.Span("gather state and plan");
+        // The author can stop it from the Run page (POST …/plan/stop); the AI call ends with it.
+        using var stop = stops.BeginPlan(me.UserId.Value, sig.Id, ct);
+        var owner = me.UserId.Value;
+        ct = stop.Token;
         try
         {
             CdpTarget target;
@@ -234,10 +239,17 @@ public class PlanRunHandler(
 
             return Result.Success(gen.ToDto());
         }
+        // Whatever the stop broke (the AI call, the page read), it is a stop, not a failure.
+        catch (Exception) when (stop.Stopped)
+        {
+            gen.MarkStopped("You stopped the planning. Nothing was done on the page.");
+            await uow.SaveChangesAsync(CancellationToken.None);
+            return Result.Success(gen.ToDto());
+        }
         catch (HarnessException ex)
         {
             gen.MarkFailed($"Gather failed: {ex.Message}");
-            await uow.SaveChangesAsync(ct);
+            await uow.SaveChangesAsync(CancellationToken.None);
             return Result.Failure<GenerationDto>(Error.External($"Runner harness failed: {ExceptionMessage.Describe(ex)}"));
         }
         catch (InvalidOperationException ex)
@@ -247,19 +259,19 @@ public class PlanRunHandler(
             // the user — regenerate the catalogue, tweak the prompt — so
             // surface as validation, not as a 5xx.
             gen.MarkFailed(ex.Message);
-            await uow.SaveChangesAsync(ct);
+            await uow.SaveChangesAsync(CancellationToken.None);
             return Result.Failure<GenerationDto>(Error.Validation(ex.Message));
         }
         catch (Exception ex)
         {
             gen.MarkFailed(ExceptionMessage.Describe(ex));
-            await uow.SaveChangesAsync(ct);
+            await uow.SaveChangesAsync(CancellationToken.None);
             return Result.Failure<GenerationDto>(Error.External(ExceptionMessage.Describe(ex)));
         }
         finally
         {
             root.Dispose();
-            await traces.SaveAsync(trace, me.UserId.Value, gen.Id, CancellationToken.None);
+            await traces.SaveAsync(trace, owner, gen.Id, CancellationToken.None);
         }
     }
 }
@@ -290,7 +302,8 @@ public class ExecuteRunHandler(
     ICurrentUser me,
     IUnitOfWork uow,
     ITraceStore traces,
-    IServiceScopeFactory scopeFactory) : IRequestHandler<ExecuteRunCommand, Result<GenerationDto>>
+    IServiceScopeFactory scopeFactory,
+    RunStops stops) : IRequestHandler<ExecuteRunCommand, Result<GenerationDto>>
 {
     // The CancellationToken parameter is deliberately named `_ct` (not `_`)
     // because inside the method we `_ = Task.Run(...)` to discard the
@@ -354,6 +367,8 @@ public class ExecuteRunHandler(
         // reads from there; we persist the terminal state in a fresh scope
         // because the MediatR request scope dies as soon as we return.
         var label = "run: " + string.Join(", ", plan.Steps.Select(x => x.Call).Take(6)) + (plan.Steps.Count > 6 ? ", …" : "");
+        // The author can stop it from the Run page (POST /api/generations/{id}/stop).
+        var stop = stops.BeginExecution(runId);
         _ = Task.Run(async () =>
         {
             RunnerCompletion completion = new(RunnerExitKind.Errored, -1, string.Empty);
@@ -361,14 +376,15 @@ public class ExecuteRunHandler(
             var root = trace.Span("run the plan");
             try
             {
-                var envelope = await interpreter.ExecuteAsync(runId, sig, deps, plan, state, target, CancellationToken.None);
+                var envelope = await interpreter.ExecuteAsync(runId, sig, deps, plan, state, target, stop.Token);
 
                 // Terminal execution status derived from the envelope's outcome.
                 // We fold Ok → Passed and Failed → FailedTest because the
                 // existing UI + SSE machinery already knows those enum values.
                 // A harness-level failure would have thrown HarnessException
                 // and never reached this path.
-                var terminal = envelope.Outcome switch
+                // Stopped by the author: the steps that ran are kept, the rest did not run.
+                var terminal = stop.Stopped ? ExecutionStatus.Cancelled : envelope.Outcome switch
                 {
                     RunOutcome.Ok => ExecutionStatus.Passed,
                     _ => ExecutionStatus.FailedTest,
@@ -386,14 +402,25 @@ public class ExecuteRunHandler(
                     // Exit code is synthetic — the runner doesn't surface its
                     // real code through IPlanInterpreter. 0 for pass, 1 for
                     // any failure. Keeps the DTO shape unsurprising.
-                    fresh.MarkExecutionFinished(terminal, terminal == ExecutionStatus.Passed ? 0 : 1, envelope.RunLog);
+                    fresh.MarkExecutionFinished(terminal, terminal == ExecutionStatus.Passed ? 0 : 1,
+                        terminal == ExecutionStatus.Cancelled ? "You stopped the run.\n" + envelope.RunLog : envelope.RunLog);
                     await sUow.SaveChangesAsync(CancellationToken.None);
                 }
 
                 completion = new RunnerCompletion(
-                    terminal == ExecutionStatus.Passed ? RunnerExitKind.Passed : RunnerExitKind.FailedTest,
+                    terminal switch
+                    {
+                        ExecutionStatus.Passed => RunnerExitKind.Passed,
+                        ExecutionStatus.Cancelled => RunnerExitKind.Cancelled,
+                        _ => RunnerExitKind.FailedTest,
+                    },
                     terminal == ExecutionStatus.Passed ? 0 : 1,
                     string.Empty);
+            }
+            catch (Exception) when (stop.Stopped)
+            {
+                await PersistTerminal(runId, ownerId, ExecutionStatus.Cancelled, -1, "You stopped the run.");
+                completion = new RunnerCompletion(RunnerExitKind.Cancelled, -1, "You stopped the run.");
             }
             catch (HarnessException ex)
             {
@@ -407,6 +434,7 @@ public class ExecuteRunHandler(
             }
             finally
             {
+                stop.Dispose();
                 root.Dispose();
                 await traces.SaveAsync(trace, ownerId, runId, CancellationToken.None);
                 // Signal end-of-stream to SSE subscribers ONLY AFTER the
@@ -429,6 +457,38 @@ public class ExecuteRunHandler(
             fresh.MarkExecutionFinished(status, code, log);
             await sUow.SaveChangesAsync(CancellationToken.None);
         }
+    }
+}
+
+// ── Stop planning, or stop a run ─────────────────────────────────────
+
+/// <summary>Stops the author's planning on this signature (the AI call ends too).</summary>
+public record StopPlanCommand(Guid SignatureId) : IRequest<Result<bool>>;
+
+public class StopPlanHandler(RunStops stops, ICurrentUser me) : IRequestHandler<StopPlanCommand, Result<bool>>
+{
+    public Task<Result<bool>> Handle(StopPlanCommand cmd, CancellationToken ct)
+    {
+        if (me.UserId is null) return Task.FromResult(Result.Failure<bool>(Error.Validation("Not authenticated.")));
+        return Task.FromResult(stops.StopPlan(me.UserId.Value, cmd.SignatureId)
+            ? Result.Success(true)
+            : Result.Failure<bool>(Error.Conflict("Nothing is being planned for this signature.")));
+    }
+}
+
+/// <summary>Stops a run in the browser. The step that is running is cut off; the rest do not run.</summary>
+public record StopRunCommand(Guid GenerationId) : IRequest<Result<bool>>;
+
+public class StopRunHandler(RunStops stops, IGenerationRepository generations, ICurrentUser me) : IRequestHandler<StopRunCommand, Result<bool>>
+{
+    public async Task<Result<bool>> Handle(StopRunCommand cmd, CancellationToken ct)
+    {
+        if (me.UserId is null) return Result.Failure<bool>(Error.Validation("Not authenticated."));
+        var gen = await generations.FindByIdAsync(cmd.GenerationId, me.UserId.Value, ct);
+        if (gen is null) return Result.Failure<bool>(Error.NotFound("Run"));
+        return stops.StopExecution(gen.Id)
+            ? Result.Success(true)
+            : Result.Failure<bool>(Error.Conflict("This run is not running."));
     }
 }
 

@@ -39,7 +39,9 @@ public record RecordingDto(
     DateTime? AppliedAt,
     bool UseForGrounding,
     /// The "learn automatically" task this recording watched; null when the user recorded it.
-    Guid? AutoLearnSectionId = null);
+    Guid? AutoLearnSectionId = null,
+    /// AutoPilot: why learning from it by itself did not work; empty otherwise.
+    string LearnError = "");
 
 public record RecordingEventDto(int Seq, long TMs, string Kind, string? ActionId, string PayloadJson);
 
@@ -85,7 +87,7 @@ internal static class RecordingMapper
         ParseOrigins(r.AllowedOriginsJson), r.CaptureBodies, r.MaskAllInputs,
         r.EventCount, r.ActionCount, r.Truncated, r.Error,
         !string.IsNullOrWhiteSpace(r.EpisodesJson), !string.IsNullOrWhiteSpace(r.ProposalJson),
-        r.AppliedAt, r.UseForGrounding, r.AutoLearnSectionId);
+        r.AppliedAt, r.UseForGrounding, r.AutoLearnSectionId, r.LearnError);
 
     public static IReadOnlyList<string> ParseOrigins(string json)
     {
@@ -388,6 +390,33 @@ public class DeleteRecordingHandler(IRecordingRepository recordings, IRecordingH
         await recordings.RemoveAsync(r, ct);
         await uow.SaveChangesAsync(ct);
         return Result.Success();
+    }
+}
+
+// ── AutoPilot: learn from a recording again ──────────────────────────
+
+/// <summary>Clears a recording's "couldn't learn" reason and learns from it again, in the background.</summary>
+public record RetryLearnRecordingCommand(Guid Id) : IRequest<Result<RecordingDto>>;
+
+public class RetryLearnRecordingHandler(IRecordingRepository recordings, ISignatureRepository signatures,
+    AutoPilotLearning learning, ICurrentUser me, IUnitOfWork uow) : IRequestHandler<RetryLearnRecordingCommand, Result<RecordingDto>>
+{
+    public async Task<Result<RecordingDto>> Handle(RetryLearnRecordingCommand cmd, CancellationToken ct)
+    {
+        if (me.UserId is null) return Result.Failure<RecordingDto>(Error.Validation("Not authenticated."));
+        var r = await recordings.FindByIdAsync(cmd.Id, me.UserId.Value, ct);
+        if (r is null) return Result.Failure<RecordingDto>(Error.NotFound("Recording"));
+        var sig = await signatures.FindByIdAsync(r.SignatureId, me.UserId.Value, ct);
+        if (sig is null || !sig.IsAutoPilot)
+            return Result.Failure<RecordingDto>(Error.Validation("Only an AutoPilot signature learns from its recordings by itself."));
+        r.SetLearnError(null);
+        if (!AutoPilotLearning.NeedsLearning(r))
+            return Result.Failure<RecordingDto>(Error.Validation(r.AppliedAt is not null
+                ? "Mazda has already learned from this recording."
+                : "This recording has nothing to learn from: it did not finish, or you did nothing in it."));
+        await uow.SaveChangesAsync(ct);
+        learning.Learn(r.Id);
+        return Result.Success(r.ToDto());
     }
 }
 

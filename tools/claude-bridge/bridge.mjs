@@ -188,7 +188,7 @@ function rateLimitOf(event) {
 }
 
 /** Runs one isolated `claude -p` call. Resolves to { status, body }. */
-function complete({ model, system, content, timeoutSec }) {
+function complete({ model, system, content, timeoutSec, signal }) {
   return new Promise((done) => {
     const dir = mkdtempSync(join(tmpdir(), 'mazda-claude-'));
     const sysFile = join(dir, '.system-prompt.txt');
@@ -225,6 +225,12 @@ function complete({ model, system, content, timeoutSec }) {
       child.kill('SIGKILL');
       finish(504, { error: `Claude Code did not answer within ${Math.round(limit / 1000)} s.` });
     }, limit);
+    // Mazda hung up (the author pressed Stop): end the CLI too, so it spends nothing more.
+    signal?.addEventListener('abort', () => {
+      child.kill('SIGKILL');
+      finish(499, { error: 'Mazda stopped waiting for the answer.' });
+    }, { once: true });
+    if (signal?.aborted) { child.kill('SIGKILL'); finish(499, { error: 'Mazda stopped waiting for the answer.' }); }
 
     child.stdout.on('data', (c) => { out += c; });
     child.stderr.on('data', (c) => { err += c; if (err.length > 20000) err = err.slice(-20000); });
@@ -438,9 +444,15 @@ const server = http.createServer(async (req, res) => {
       let body;
       try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: `Bad request: ${e.message}` }); }
       if (!Array.isArray(body?.content) || body.content.length === 0) return send(res, 400, { error: 'content must be a non-empty array.' });
+      // Closed before the answer was sent: Mazda gave up on this call.
+      const hungUp = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) hungUp.abort(); });
       await acquire();
       try {
-        const r = isCodex ? await codex.complete(body) : await complete(body);
+        if (hungUp.signal.aborted) return;
+        const call = { ...body, signal: hungUp.signal };
+        const r = isCodex ? await codex.complete(call) : await complete(call);
+        if (hungUp.signal.aborted) return;
         return send(res, r.status, r.body);
       } finally {
         release();

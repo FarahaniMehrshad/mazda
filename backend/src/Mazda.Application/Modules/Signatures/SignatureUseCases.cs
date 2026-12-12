@@ -35,7 +35,9 @@ public record SignatureDto(
     IReadOnlyList<Guid> DependencyIds,
     // False for signatures created without uploaded source ("learn by
     // watching" only). The wizard hides the source-driven steps for them.
-    bool HasSourceCode = true);
+    bool HasSourceCode = true,
+    // "AutoPilot" or "Manual" (SignatureModes): which pages the author sees.
+    string Mode = SignatureModes.Manual);
 
 internal static class SignatureMapper
 {
@@ -47,7 +49,8 @@ internal static class SignatureMapper
             e.ElementSelector, e.Category.ToString(), e.ElementType, e.ElementDescription, e.ElementLogic,
             e.Origin.ToString().ToLowerInvariant())).ToList(),
         s.DependencyIds,
-        !string.IsNullOrWhiteSpace(s.SourceCode));
+        !string.IsNullOrWhiteSpace(s.SourceCode),
+        s.Mode);
 
     internal static ElementOrigin ParseOrigin(string? raw, ElementOrigin fallback = ElementOrigin.Source)
     {
@@ -105,13 +108,18 @@ public record SaveSignatureCommand(
     string Name,
     string? Source,
     string? Type,
-    IReadOnlyList<SignatureElementDto> Elements) : IRequest<Result<SignatureDto>>;
+    IReadOnlyList<SignatureElementDto> Elements,
+    // Only read on create: "AutoPilot" or "Manual" (the default). Switching an
+    // existing signature goes through SetSignatureModeCommand.
+    string? Mode = null) : IRequest<Result<SignatureDto>>;
 
 public class SaveSignatureValidator : AbstractValidator<SaveSignatureCommand>
 {
     public SaveSignatureValidator()
     {
         RuleFor(x => x.Name).NotEmpty().MaximumLength(80);
+        RuleFor(x => x.Mode).Must(m => SignatureModes.Parse(m) is not null)
+            .When(x => x.Mode is not null).WithMessage("Mode must be AutoPilot or Manual.");
         RuleForEach(x => x.Elements).ChildRules(e =>
         {
             e.RuleFor(x => x.Selector).NotEmpty();
@@ -140,6 +148,7 @@ public class SaveSignatureHandler(ISignatureRepository repo, ICurrentUser me, IU
         else
         {
             sig = Signature.Create(me.UserId.Value, cmd.Name, cmd.Source, cmd.Type);
+            if (cmd.Mode is not null) sig.SetMode(cmd.Mode);
             await repo.AddAsync(sig, ct);
         }
 
@@ -211,6 +220,30 @@ public class UpdateSignatureDescriptionHandler(ISignatureRepository repo, ICurre
 
         sig.SetHumanDescription(cmd.Description);
         await uow.SaveChangesAsync(ct);
+        return Result.Success(sig.ToDto());
+    }
+}
+
+// ── Switch between AutoPilot and Manual ───────────────────────────
+// Only changes which pages the author sees (and whether recordings are learned
+// from by themselves); nothing learned or generated is touched either way.
+public record SetSignatureModeCommand(Guid Id, string Mode) : IRequest<Result<SignatureDto>>;
+
+public class SetSignatureModeHandler(ISignatureRepository repo, ICurrentUser me, IUnitOfWork uow,
+    Mazda.Application.Modules.Recordings.AutoPilotLearning learning)
+    : IRequestHandler<SetSignatureModeCommand, Result<SignatureDto>>
+{
+    public async Task<Result<SignatureDto>> Handle(SetSignatureModeCommand cmd, CancellationToken ct)
+    {
+        if (me.UserId is null) return Result.Failure<SignatureDto>(Error.Validation("Not authenticated."));
+        if (SignatureModes.Parse(cmd.Mode) is not { } mode)
+            return Result.Failure<SignatureDto>(Error.Validation("Mode must be AutoPilot or Manual."));
+        var sig = await repo.FindByIdAsync(cmd.Id, me.UserId.Value, ct);
+        if (sig is null) return Result.Failure<SignatureDto>(Error.NotFound("Signature"));
+        sig.SetMode(mode);
+        await uow.SaveChangesAsync(ct);
+        // Recordings made in Manual and never applied are learned from now, as AutoPilot would have.
+        if (sig.IsAutoPilot) learning.LearnPending(sig.Id);
         return Result.Success(sig.ToDto());
     }
 }

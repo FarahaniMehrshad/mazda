@@ -106,6 +106,13 @@ using (var scope = app.Services.CreateScope())
             ADD COLUMN IF NOT EXISTS source_code text NOT NULL DEFAULT '';
         """);
 
+    // AutoPilot or Manual (see SignatureModes). Every signature made before the
+    // modes existed was built the manual way, so they stay Manual.
+    db.Database.ExecuteSqlRaw("""
+        ALTER TABLE signatures
+            ADD COLUMN IF NOT EXISTS mode varchar(20) NOT NULL DEFAULT 'Manual';
+        """);
+
     // MCP server: per-user tool registry + provenance fields on the existing
     // generations table so MCP-driven runs are visible alongside wizard runs.
     //
@@ -379,6 +386,10 @@ using (var scope = app.Services.CreateScope())
         ALTER TABLE recording_sessions
             ADD COLUMN IF NOT EXISTS autolearn_section_id uuid NULL;
 
+        -- AutoPilot: why learning from the recording by itself did not work.
+        ALTER TABLE recording_sessions
+            ADD COLUMN IF NOT EXISTS learn_error text NOT NULL DEFAULT '';
+
         -- An auto-learn run is driven from inside the API: one still marked
         -- live after a restart has nothing behind it.
         UPDATE autolearn_sections
@@ -649,6 +660,10 @@ app.Lifetime.ApplicationStopping.Register(() =>
     app.Services.GetRequiredService<Mazda.Application.Modules.Validation.ValidationLive>().CancelAll();
     app.Services.GetRequiredService<Mazda.Application.Common.Abstractions.IRecordingHost>().StopAll();
 });
+
+// AutoPilot recordings that ended while the API was down (or mid-analysis) are learned from now.
+app.Lifetime.ApplicationStarted.Register(() =>
+    app.Services.GetRequiredService<Mazda.Application.Modules.Recordings.AutoPilotLearning>().LearnPending());
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "mazda-api" }));
 app.MapMazdaEndpoints();

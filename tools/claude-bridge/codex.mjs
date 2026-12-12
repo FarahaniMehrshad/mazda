@@ -159,7 +159,7 @@ export function createCodex({ bin, mazdaApiUrl, log = console.log }) {
   function close() { try { app?.child.kill(); } catch {} }
 
   // ── One answer ─────────────────────────────────────────────────────
-  function complete({ model, system, content, timeoutSec }) {
+  function complete({ model, system, content, timeoutSec, signal }) {
     return new Promise((done) => {
       const dir = mkdtempSync(join(tmpdir(), 'mazda-codex-'));
       const sysFile = join(dir, '.system-prompt.txt');
@@ -195,6 +195,12 @@ export function createCodex({ bin, mazdaApiUrl, log = console.log }) {
         child.kill('SIGKILL');
         finish(504, { error: `Codex did not answer within ${Math.round(limit / 1000)} s.` });
       }, limit);
+      // Mazda hung up (the author pressed Stop): end the CLI too, so it spends nothing more.
+      signal?.addEventListener('abort', () => {
+        child.kill('SIGKILL');
+        finish(499, { error: 'Mazda stopped waiting for the answer.' });
+      }, { once: true });
+      if (signal?.aborted) { child.kill('SIGKILL'); finish(499, { error: 'Mazda stopped waiting for the answer.' }); }
 
       child.stdout.on('data', (c) => { out += c; });
       child.stderr.on('data', (c) => { err += c; if (err.length > 20000) err = err.slice(-20000); });

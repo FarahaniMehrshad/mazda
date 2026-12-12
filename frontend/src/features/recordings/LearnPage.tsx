@@ -4,7 +4,9 @@ import { ScreenShell, BtnPrimary, BtnGhost, Pill } from "@/shared/components/Pri
 import { TopBar } from "@/shared/components/TopBar";
 import { ApiError } from "@/shared/api/client";
 import type { ProposedElementDto, RecordingDto, RecordingProposalDto } from "@/shared/api/types";
-import { useSignature } from "@/features/signatures/api";
+import { isAutoPilot, useSignature } from "@/features/signatures/api";
+import { useGenerateFunctions, useSignatureFunctions } from "@/features/signatures/functionsApi";
+import { ModeSwitch, WizardBar } from "@/features/signatures/WizardBar";
 import { useCdpStatus } from "@/features/cdp/cdpApi";
 import {
   useAnalyzeAllRecordings,
@@ -16,6 +18,8 @@ import {
   useStartRecording,
   useStopRecording,
   useUpdateRecording,
+  useRetryLearn,
+  learnState,
 } from "./api";
 import { AutoLearnPanel } from "./AutoLearnPanel";
 
@@ -33,8 +37,9 @@ export function LearnPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const sig = useSignature(id);
+  const auto = isAutoPilot(sig.data);
   const cdp = useCdpStatus();
-  const recordings = useRecordings(id);
+  const recordings = useRecordings(id, { pollWhileLearning: auto });
   const start = useStartRecording(id);
   const stop = useStopRecording(id);
 
@@ -70,7 +75,8 @@ export function LearnPage() {
     try {
       await start.mutateAsync({
         intent: intent.trim() || undefined,
-        allowedOrigins: originsText
+        // AutoPilot does not ask: it records the attached tab's own site.
+        allowedOrigins: (auto && attachedOrigin.startsWith("http") ? attachedOrigin : originsText)
           .split(/[\s,]+/)
           .map((s) => s.trim())
           .filter(Boolean),
@@ -98,6 +104,17 @@ export function LearnPage() {
       <TopBar crumb={`${sig.data?.name ?? "…"} · learn`} />
       <div className="mz-scroll" style={{ flex: 1, overflow: "auto" }}>
         <div style={{ padding: "32px 40px 80px", maxWidth: 1280, margin: "0 auto" }}>
+          {auto ? (
+            <div style={{ marginBottom: 28 }}>
+              <WizardBar sig={sig.data} step={0} />
+            </div>
+          ) : (
+            sig.data && (
+              <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 16 }}>
+                <ModeSwitch sig={sig.data} step={0} />
+              </div>
+            )
+          )}
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 24 }}>
             <div>
               <div className="mz-eyebrow">{mode === "watch" ? "LEARN BY WATCHING" : "LEARN AUTOMATICALLY"}</div>
@@ -105,7 +122,13 @@ export function LearnPage() {
                 {sig.data?.name ?? "…"} — {mode === "watch" ? "show MAZDA how it works" : "let MAZDA try it out"}
               </div>
               <div style={{ fontSize: 13, color: "var(--text-3)", marginTop: 6, maxWidth: 760, lineHeight: 1.5 }}>
-                {mode === "watch"
+                {auto
+                  ? mode === "watch"
+                    ? "Open your app in Chrome, start a recording, and do a task the way you normally would. Mazda " +
+                      "learns from each recording as soon as it ends. Record a few tasks, then build the functions."
+                    : "Mazda tries your app by itself for the minutes you choose and learns from what it does. " +
+                      "When it is done, build the functions."
+                  : mode === "watch"
                   ? "Start a recording, then use the component in your attached Chrome tab the way a user would: open " +
                     "dropdowns, fill fields, submit, drag. MAZDA records what you did and how the page reacted, then " +
                     "proposes elements and flows from what it saw. Use this for third-party components whose source " +
@@ -115,10 +138,14 @@ export function LearnPage() {
                     "it goes."}
               </div>
             </div>
-            <div style={{ display: "flex", gap: 10 }}>
-              <BtnGhost onClick={() => navigate(`/signatures/${id}`)}>Elements</BtnGhost>
-              <BtnGhost onClick={() => navigate(`/signatures/${id}/functions`)}>Functions →</BtnGhost>
-            </div>
+            {auto ? (
+              <BuildFunctions sigId={id!} recordings={list} onError={setErr} />
+            ) : (
+              <div style={{ display: "flex", gap: 10 }}>
+                <BtnGhost onClick={() => navigate(`/signatures/${id}`)}>Elements</BtnGhost>
+                <BtnGhost onClick={() => navigate(`/signatures/${id}/functions`)}>Functions →</BtnGhost>
+              </div>
+            )}
           </div>
 
           <div style={{ display: "flex", gap: 4, marginTop: 20, borderBottom: "1px solid var(--glass-stroke-2)" }}>
@@ -153,7 +180,7 @@ export function LearnPage() {
               <Pill tone="err">{err}</Pill>
             </div>
           )}
-          {applied && (
+          {applied && !auto && (
             <div className="mz-glass" style={{ marginTop: 16, padding: 14, fontSize: 13, display: "flex", gap: 12, alignItems: "center" }}>
               <Pill tone="ok">applied</Pill>
               <span style={{ flex: 1 }}>{applied}</span>
@@ -167,6 +194,7 @@ export function LearnPage() {
                 sigId={id!}
                 attached={attached && !active}
                 attachedOrigin={attachedOrigin.startsWith("http") ? attachedOrigin : ""}
+                plain={auto}
                 onApplied={(msg) => {
                   setApplied(msg);
                   recordings.refetch();
@@ -185,9 +213,11 @@ export function LearnPage() {
               ) : attached ? (
                 <div style={{ fontSize: 12, lineHeight: 1.5 }}>
                   <div style={{ color: "var(--text-2)" }}>{cdp.data?.attachedTitle || "Attached tab"}</div>
-                  <div style={{ fontFamily: "var(--f-mono)", fontSize: 11, color: "var(--text-4)", wordBreak: "break-all" }}>
-                    {cdp.data?.attachedUrl}
-                  </div>
+                  {!auto && (
+                    <div style={{ fontFamily: "var(--f-mono)", fontSize: 11, color: "var(--text-4)", wordBreak: "break-all" }}>
+                      {cdp.data?.attachedUrl}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <Pill tone="warn">Attach a tab from the browser chip in the top bar first.</Pill>
@@ -207,26 +237,32 @@ export function LearnPage() {
                       style={{ ...inputStyle, fontFamily: "var(--f-sans)", resize: "vertical" }}
                     />
                   </Field>
-                  <Field label="Allowed origins" hint="Only these origins are recorded (space or comma separated).">
-                    <input value={originsText} onChange={(e) => setOriginsText(e.target.value)} style={inputStyle} />
-                  </Field>
-                  <Toggle checked={captureBodies} onChange={setCaptureBodies}>
-                    Capture request/response bodies (truncated, secrets redacted)
-                  </Toggle>
+                  {!auto && (
+                    <>
+                      <Field label="Allowed origins" hint="Only these origins are recorded (space or comma separated).">
+                        <input value={originsText} onChange={(e) => setOriginsText(e.target.value)} style={inputStyle} />
+                      </Field>
+                      <Toggle checked={captureBodies} onChange={setCaptureBodies}>
+                        Capture request/response bodies (truncated, secrets redacted)
+                      </Toggle>
+                    </>
+                  )}
                   <Toggle checked={maskAll} onChange={setMaskAll}>
-                    Mask every typed value, including rich-text editors and request bodies (passwords are always masked)
+                    {auto
+                      ? "Hide everything I type from Mazda (passwords are always hidden)"
+                      : "Mask every typed value, including rich-text editors and request bodies (passwords are always masked)"}
                   </Toggle>
                   <BtnPrimary onClick={onStart} disabled={!attached || start.isPending}>
                     {start.isPending ? "Attaching…" : "● Start recording"}
                   </BtnPrimary>
-                  <div style={{ fontSize: 11, color: "var(--text-4)", lineHeight: 1.5 }}>
-                    Don't run tests or functions against this tab while recording — their clicks would be recorded too.
-                  </div>
+                  {!auto && (
+                    <div style={{ fontSize: 11, color: "var(--text-4)", lineHeight: 1.5 }}>
+                      Don't run tests or functions against this tab while recording — their clicks would be recorded too.
+                    </div>
+                  )}
                   <div style={{ fontSize: 11, color: "var(--text-3)", lineHeight: 1.5, borderTop: "1px solid var(--glass-stroke-2)", paddingTop: 10 }}>
-                    <b style={{ color: "var(--text-2)" }}>Record so it can be replayed.</b> Mazda later replays your recording
-                    through the functions to check and fix them, starting again from the page you start on. So start from a
-                    point you can come back to — for example, first create the chart or item you will work on, then change it.
-                    When you choose from a menu, hovering a few other options first helps Mazda learn which choice you made.
+                    <b style={{ color: "var(--text-2)" }}>Tip:</b> when you choose from a menu, hover over a few other
+                    options first. It helps Mazda learn which choice you made.
                   </div>
                 </>
               ) : (
@@ -240,6 +276,7 @@ export function LearnPage() {
                 <RecordingFeed
                   key={active.id}
                   recordingId={active.id}
+                  plain={auto}
                   onEnd={() => {
                     // Give the host a beat to persist the terminal state.
                     setTimeout(() => recordings.refetch(), 300);
@@ -247,13 +284,17 @@ export function LearnPage() {
                 />
               )}
 
-              <RecordingList
-                sigId={id!}
-                list={list}
-                loading={recordings.isLoading}
-                onReview={(label, proposal, fresh) => setReviewing({ label, proposal, fresh })}
-                onError={setErr}
-              />
+              {auto ? (
+                <PlainRecordingList sigId={id!} list={list} loading={recordings.isLoading} onError={setErr} />
+              ) : (
+                <RecordingList
+                  sigId={id!}
+                  list={list}
+                  loading={recordings.isLoading}
+                  onReview={(label, proposal, fresh) => setReviewing({ label, proposal, fresh })}
+                  onError={setErr}
+                />
+              )}
             </div>
           </div>
           )}
@@ -449,7 +490,8 @@ function buildRows(events: RecEvent[]): FeedRow[] {
   return rows;
 }
 
-export function RecordingFeed({ recordingId, onEnd }: { recordingId: string; onEnd: () => void }) {
+/** `plain` (AutoPilot) shows only what the user did, without page changes, requests or the recorder log. */
+export function RecordingFeed({ recordingId, onEnd, plain }: { recordingId: string; onEnd: () => void; plain?: boolean }) {
   const [events, setEvents] = useState<RecEvent[]>([]);
   const [errors, setErrors] = useState<string[]>([]);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -486,7 +528,10 @@ export function RecordingFeed({ recordingId, onEnd }: { recordingId: string; onE
     return () => es.close();
   }, [recordingId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const rows = useMemo(() => buildRows(events), [events]);
+  const rows = useMemo(() => {
+    const all = buildRows(events);
+    return plain ? all.filter((r) => r.kind === "action" || r.kind === "warn") : all;
+  }, [events, plain]);
   const actions = events.filter((e) => e.kind === "action").length;
   const requests = events.filter((e) => e.kind === "network").length;
 
@@ -505,15 +550,17 @@ export function RecordingFeed({ recordingId, onEnd }: { recordingId: string; onE
           alignItems: "center",
         }}
       >
-        <div className="mz-eyebrow" style={{ flex: 1 }}>LIVE</div>
+        <div className="mz-eyebrow" style={{ flex: 1 }}>{plain ? "RECORDING — WHAT YOU DID" : "LIVE"}</div>
         <Pill>{actions} actions</Pill>
-        <Pill>{requests} requests</Pill>
-        <Pill>{events.length} events</Pill>
+        {!plain && <Pill>{requests} requests</Pill>}
+        {!plain && <Pill>{events.length} events</Pill>}
       </div>
       <div className="mz-scroll" style={{ maxHeight: 460, overflow: "auto", padding: "6px 0" }}>
         {rows.length === 0 && (
           <div style={{ padding: 18, fontSize: 12, color: "var(--text-4)" }}>
-            Attaching to the tab… once it says "attached", interact with the page.
+            {plain
+              ? "Getting ready… then use your app the way you normally would."
+              : 'Attaching to the tab… once it says "attached", interact with the page.'}
           </div>
         )}
         {rows.map((r) => (
@@ -536,7 +583,7 @@ export function RecordingFeed({ recordingId, onEnd }: { recordingId: string; onE
                 </span>
               )}
             </div>
-            {(r.effects.length > 0 || r.network.length > 0) && (
+            {!plain && (r.effects.length > 0 || r.network.length > 0) && (
               <div style={{ marginLeft: 58, marginTop: 4, display: "flex", flexDirection: "column", gap: 2 }}>
                 {r.effects.slice(0, 6).map((x, i) => (
                   <span key={i} style={{ fontFamily: "var(--f-mono)", fontSize: 11, color: "var(--text-3)" }}>
@@ -557,7 +604,7 @@ export function RecordingFeed({ recordingId, onEnd }: { recordingId: string; onE
         ))}
         <div ref={bottomRef} />
       </div>
-      {errors.length > 0 && (
+      {!plain && errors.length > 0 && (
         <details style={{ padding: "8px 16px", borderTop: "1px solid var(--glass-stroke)" }}>
           <summary style={{ cursor: "pointer", fontSize: 11, color: "var(--err)" }}>recorder log ({errors.length})</summary>
           <pre style={{ fontSize: 11, whiteSpace: "pre-wrap", color: "var(--text-3)" }}>{errors.join("\n")}</pre>
@@ -703,6 +750,165 @@ function RecordingList({
           {viewing === r.id && <EpisodesView id={r.id} />}
         </div>
       ))}
+    </div>
+  );
+}
+
+// ── AutoPilot: the recordings, in plain words ──────────────────────
+
+const LEARN_PILL: Record<ReturnType<typeof learnState>, { tone: "ok" | "warn" | "err" | "neutral" | "info"; text: string }> = {
+  recording: { tone: "warn", text: "Recording…" },
+  learning: { tone: "info", text: "Learning…" },
+  learned: { tone: "ok", text: "Learned" },
+  failed: { tone: "err", text: "Couldn't learn" },
+  empty: { tone: "neutral", text: "Nothing done in it" },
+  unfinished: { tone: "neutral", text: "Not used" },
+};
+
+/**
+ * AutoPilot's list: each recording with where learning from it stands. No
+ * analyze / review / apply: that happens by itself as soon as it ends.
+ */
+function PlainRecordingList({
+  sigId,
+  list,
+  loading,
+  onError,
+}: {
+  sigId: string;
+  list: RecordingDto[];
+  loading: boolean;
+  onError: (msg: string) => void;
+}) {
+  const remove = useDeleteRecording(sigId);
+  const retry = useRetryLearn(sigId);
+  // The recordings a "learn automatically" run made are its own business.
+  const mine = list.filter((r) => !r.autoLearnSectionId);
+
+  const onDelete = async (rec: RecordingDto) => {
+    if (!confirm(`Delete the recording "${rec.label}"? What Mazda already learned from it stays.`)) return;
+    try {
+      await remove.mutateAsync(rec.id);
+    } catch (e) {
+      onError(e instanceof ApiError ? e.message : String(e));
+    }
+  };
+
+  const onRetry = async (rec: RecordingDto) => {
+    try {
+      await retry.mutateAsync(rec.id);
+    } catch (e) {
+      onError(e instanceof ApiError ? e.message : String(e));
+    }
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div className="mz-eyebrow">YOUR RECORDINGS · {mine.length}</div>
+      {loading && <div style={{ color: "var(--text-3)", fontSize: 12 }}>Loading…</div>}
+      {!loading && mine.length === 0 && (
+        <div style={{ padding: 20, border: "1px dashed var(--glass-stroke-2)", borderRadius: 12, fontSize: 12.5, color: "var(--text-3)" }}>
+          No recordings yet. Start one and do a task or two in your app. A few minutes is plenty.
+        </div>
+      )}
+      {mine.map((r) => {
+        const state = learnState(r);
+        const pill = LEARN_PILL[state];
+        return (
+          <div key={r.id} className="mz-glass" style={{ padding: 14 }}>
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <span style={{ fontSize: 13.5, flex: 1, minWidth: 200 }}>{r.label}</span>
+              <Pill tone={pill.tone}>{pill.text}</Pill>
+              <Pill>{duration(r)}</Pill>
+            </div>
+            {r.intent && <div style={{ marginTop: 8, fontSize: 12, color: "var(--text-3)" }}>You said: {r.intent}</div>}
+            {r.understanding && (
+              <div style={{ marginTop: 6, fontSize: 12, color: "var(--text-2)", lineHeight: 1.5 }}>
+                Mazda understood: {r.understanding}
+              </div>
+            )}
+            {state === "failed" && (
+              <div style={{ marginTop: 8, fontSize: 12, color: "#f0a89e", whiteSpace: "pre-wrap" }}>{r.learnError}</div>
+            )}
+            {r.status === "Failed" && (
+              <div style={{ marginTop: 8, fontSize: 12, color: "#f0a89e" }}>
+                The recording stopped unexpectedly. Record that task again.
+              </div>
+            )}
+            {state !== "recording" && (
+              <div style={{ marginTop: 10, display: "flex", gap: 10, justifyContent: "flex-end" }}>
+                {state === "failed" && (
+                  <BtnGhost onClick={() => onRetry(r)} disabled={retry.isPending}>
+                    Try again
+                  </BtnGhost>
+                )}
+                <BtnGhost onClick={() => onDelete(r)}>Delete</BtnGhost>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * AutoPilot's one step from learning to functions. Waits until every recording
+ * has been learned from; once functions exist it rebuilds them, which replaces
+ * them (and their validation fixes), so it asks first.
+ */
+function BuildFunctions({
+  sigId,
+  recordings,
+  onError,
+}: {
+  sigId: string;
+  recordings: RecordingDto[];
+  onError: (msg: string) => void;
+}) {
+  const navigate = useNavigate();
+  const fns = useSignatureFunctions(sigId);
+  const generate = useGenerateFunctions(sigId);
+  const have = (fns.data?.length ?? 0) > 0;
+  const busy = recordings.some((r) => {
+    const s = learnState(r);
+    return s === "recording" || (s === "learning" && !r.autoLearnSectionId);
+  });
+  const learned = recordings.some((r) => learnState(r) === "learned");
+
+  const onBuild = async () => {
+    if (have && !confirm("Rebuild every function from what Mazda has learned? This replaces the current functions, including fixes validation made.")) return;
+    try {
+      await generate.mutateAsync();
+      navigate(`/signatures/${sigId}/functions`);
+    } catch (e) {
+      onError(e instanceof ApiError ? e.message : String(e));
+    }
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
+      <div style={{ display: "flex", gap: 10 }}>
+        {have && <BtnGhost onClick={() => navigate(`/signatures/${sigId}/functions`)}>Functions →</BtnGhost>}
+        {have ? (
+          <BtnGhost onClick={onBuild} disabled={busy || generate.isPending || !learned}>
+            {generate.isPending ? "Rebuilding…" : "Rebuild functions"}
+          </BtnGhost>
+        ) : (
+          <BtnPrimary onClick={onBuild} disabled={busy || generate.isPending || !learned}>
+            {generate.isPending ? "Building functions…" : "Build functions →"}
+          </BtnPrimary>
+        )}
+      </div>
+      <div style={{ fontSize: 11, color: "var(--text-4)" }}>
+        {generate.isPending
+          ? "This takes a minute or two."
+          : busy
+            ? "Waiting for Mazda to finish learning…"
+            : !learned
+              ? "Record at least one task first."
+              : ""}
+      </div>
     </div>
   );
 }

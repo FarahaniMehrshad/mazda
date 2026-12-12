@@ -21,6 +21,11 @@ export const generationApi = {
     api.post<GenerationDto>("/api/generations/plan", { signatureId, prompt }),
   execute: (id: string) =>
     api.post<GenerationDto>(`/api/generations/${id}/execute`, {}),
+  /** Stops the planning in progress on this signature; the pending plan request then returns it as Stopped. */
+  stopPlan: (signatureId: string) =>
+    api.post<boolean>(`/api/generations/plan/stop?signature=${encodeURIComponent(signatureId)}`, {}),
+  /** Stops a run in the browser: the step that is running is cut off, the rest do not run. */
+  stop: (id: string) => api.post<boolean>(`/api/generations/${id}/stop`, {}),
   forensics: (id: string) => api.get<ForensicsBundle>(`/api/generations/${id}/forensics`),
 };
 
@@ -64,6 +69,14 @@ export function usePlanRun() {
       generationApi.plan(signatureId, prompt),
     onSuccess: invalidate(qc),
   });
+}
+
+export function useStopPlan() {
+  return useMutation({ mutationFn: (signatureId: string) => generationApi.stopPlan(signatureId) });
+}
+
+export function useStopRun() {
+  return useMutation({ mutationFn: (id: string) => generationApi.stop(id) });
 }
 
 export function useExecuteRun() {

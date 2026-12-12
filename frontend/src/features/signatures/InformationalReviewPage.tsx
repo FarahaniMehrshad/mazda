@@ -13,6 +13,7 @@ import { Icon } from "@/shared/icons/Icon";
 import { useSignature, useSaveSignature, useAnalyzeInformational } from "./api";
 import { ApiError } from "@/shared/api/client";
 import type { SignatureElementDto } from "@/shared/api/types";
+import { ModeSwitch } from "./WizardBar";
 import { useStepNavigator } from "@/shared/components/useStepNavigator";
 
 interface DraftShape {
@@ -133,7 +134,10 @@ export function InformationalReviewPage() {
           overflow: "hidden",
         }}
       >
-        <StepIndicator step={3} onStepClick={onStepClick} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+          <StepIndicator step={3} onStepClick={onStepClick} />
+          {signature && <ModeSwitch sig={signature} step={3} />}
+        </div>
         <div
           style={{
             display: "grid",

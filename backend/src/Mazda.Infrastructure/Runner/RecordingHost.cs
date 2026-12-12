@@ -313,5 +313,7 @@ public sealed class RecordingHost : IRecordingHost
                 episodes?.Json);
         }
         await uow.SaveChangesAsync();
+        // AutoPilot learns from the recording by itself (it does nothing for a Manual signature).
+        if (cleanEnd) scope.ServiceProvider.GetRequiredService<Mazda.Application.Modules.Recordings.AutoPilotLearning>().Learn(sessionId);
     }
 }

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { ScreenShell, StepIndicator, BtnPrimary, Pill } from "@/shared/components/Primitives";
+import { ScreenShell, BtnPrimary, BtnGhost, Pill } from "@/shared/components/Primitives";
 import { TopBar } from "@/shared/components/TopBar";
-import { useStepNavigator } from "@/shared/components/useStepNavigator";
-import { useSignature, useUpdateSignatureDescription } from "@/features/signatures/api";
-import { useGeneration, usePlanRun, useExecuteRun, useRunForensics } from "./api";
+import { isAutoPilot, useSignature, useUpdateSignatureDescription } from "@/features/signatures/api";
+import { WizardBar } from "@/features/signatures/WizardBar";
+import { humanName } from "@/features/signatures/FunctionsPage";
+import { useGeneration, usePlanRun, useExecuteRun, useRunForensics, useStopPlan, useStopRun } from "./api";
 import { FailureSnapshot } from "@/shared/components/FailureSnapshot";
 import type {
   GenerationDto,
@@ -49,13 +50,14 @@ export function RunPage() {
   const sigId = routeSigId ?? gen.data?.signatureId;
   const sig = useSignature(sigId);
 
-  const navigator = useStepNavigator(
-    sigId
-      ? runId
-        ? { mode: "run", runId, signatureId: sigId }
-        : { mode: "signature", signatureId: sigId }
-      : null,
-  );
+  const navCtx = sigId
+    ? runId
+      ? ({ mode: "run", runId, signatureId: sigId } as const)
+      : ({ mode: "signature", signatureId: sigId } as const)
+    : null;
+  // AutoPilot shows what Mazda will do and did, in plain words: no gathered
+  // state JSON, step ids, raw log, page snapshot, usage or traces.
+  const auto = isAutoPilot(sig.data);
 
   const [prompt, setPrompt] = useState("");
   const [err, setErr] = useState<string | null>(null);
@@ -67,6 +69,12 @@ export function RunPage() {
   const [replanning, setReplanning] = useState(false);
   const plan = usePlanRun();
   const execute = useExecuteRun();
+  const stopPlan = useStopPlan();
+  const stopRun = useStopRun();
+  // Shown after the author stops a planning: the prompt stays as it was, to edit or try again.
+  const [stoppedNote, setStoppedNote] = useState<string | null>(null);
+  // Stop pressed on this run; the button stays "Stopping…" until the run ends.
+  const [stoppingRun, setStoppingRun] = useState<string | null>(null);
 
   // Pre-fill prompt from an existing run (resume case). Skipped while the user
   // is composing a new prompt, or a background refetch would silently discard
@@ -80,8 +88,14 @@ export function RunPage() {
   const onPlan = async () => {
     if (!sigId) return;
     setErr(null);
+    setStoppedNote(null);
     try {
       const created = await plan.mutateAsync({ signatureId: sigId, prompt });
+      if (created.status === "Stopped") {
+        // Nothing was planned: stay here with the prompt, rather than open an empty run.
+        setStoppedNote(created.failureReason || "You stopped the planning.");
+        return;
+      }
       setReplanning(false);
       // Replace only on the first hop (/signatures/:id/run is a placeholder
       // URL nobody wants Back to return to). Re-planning from an existing run
@@ -89,6 +103,28 @@ export function RunPage() {
       navigate(`/runs/${created.id}`, { replace: !runId });
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : String(e));
+    }
+  };
+
+  const onStopPlan = async () => {
+    if (!sigId) return;
+    try {
+      await stopPlan.mutateAsync(sigId);
+    } catch (e) {
+      // It may have just finished: the plan request's answer tells.
+      if (!(e instanceof ApiError && e.status === 409)) setErr(e instanceof ApiError ? e.message : String(e));
+    }
+  };
+
+  const onStopRun = async () => {
+    if (!runId) return;
+    setStoppingRun(runId);
+    try {
+      await stopRun.mutateAsync(runId);
+    } catch (e) {
+      setStoppingRun(null);
+      if (e instanceof ApiError && e.status === 409) gen.refetch();
+      else setErr(e instanceof ApiError ? e.message : String(e));
     }
   };
 
@@ -117,18 +153,24 @@ export function RunPage() {
       */}
       <div className="mz-scroll" style={{ flex: 1, overflow: "auto" }}>
         <div style={{ padding: "40px 48px 80px", maxWidth: 1200, margin: "0 auto" }}>
-        <StepIndicator step={8} onStepClick={navigator} />
+        <WizardBar sig={sig.data} step={8} ctx={navCtx} />
 
         <div style={{ marginTop: 32 }}>
           <div style={{ fontSize: 11, fontFamily: "var(--f-mono)", color: "var(--text-3)", letterSpacing: "0.05em" }}>
-            STEP 08 · RUN
+            {auto ? "RUN" : "STEP 08 · RUN"}
           </div>
           <div style={{ fontSize: 22, fontWeight: 500, marginTop: 6 }}>
-            {sig.data?.name ?? "…"}
+            {auto ? `What should Mazda do in ${sig.data?.name ?? "…"}?` : sig.data?.name ?? "…"}
           </div>
+          {auto && (
+            <div style={{ fontSize: 13, color: "var(--text-3)", marginTop: 6, maxWidth: 720, lineHeight: 1.5 }}>
+              Keep your app open in the attached Chrome tab. Mazda first shows you its plan; nothing happens on the page
+              until you press Do it.
+            </div>
+          )}
         </div>
 
-        <ContextPane sigId={sigId} description={sig.data?.humanDescription ?? ""} />
+        <ContextPane sigId={sigId} description={sig.data?.humanDescription ?? ""} plain={auto} />
 
         <PromptPane
           prompt={prompt}
@@ -137,9 +179,14 @@ export function RunPage() {
           onExecute={onExecute}
           planning={plan.isPending}
           executing={execute.isPending}
+          onStopPlan={onStopPlan}
+          stoppingPlan={stopPlan.isPending || (stopPlan.isSuccess && plan.isPending)}
+          onStopRun={onStopRun}
+          stoppingRun={!!runId && stoppingRun === runId && gen.data?.executionStatus === "Running"}
           gen={gen.data ?? null}
           canExecute={!!runId && gen.data?.status === "Ready" && gen.data?.executionStatus !== "Running"}
           replanning={replanning}
+          plain={auto}
           onStartReplan={() => setReplanning(true)}
           onCancelReplan={() => {
             setReplanning(false);
@@ -153,24 +200,29 @@ export function RunPage() {
             <Pill tone="err">{err}</Pill>
           </div>
         )}
-        {gen.data?.failureReason && !err && (
+        {stoppedNote && !err && !plan.isPending && (
           <div style={{ marginTop: 20 }}>
-            <Pill tone={gen.data.status === "Declined" ? "warn" : "err"}>{gen.data.failureReason}</Pill>
+            <Pill tone="warn">{stoppedNote}</Pill>
+          </div>
+        )}
+        {gen.data?.failureReason && !err && !replanning && (
+          <div style={{ marginTop: 20 }}>
+            <Pill tone={gen.data.status === "Declined" || gen.data.status === "Stopped" ? "warn" : "err"}>{gen.data.failureReason}</Pill>
           </div>
         )}
 
-        {gathered && <StatePane state={gathered} />}
-        {planBlob && <PlanPane plan={planBlob} />}
+        {!auto && gathered && <StatePane state={gathered} />}
+        {planBlob && <PlanPane plan={planBlob} plain={auto} />}
         {runId && gen.data?.executionStatus && gen.data.executionStatus !== "Idle" && (
-          <ExecutionPane key={runId} runId={runId} status={gen.data.executionStatus} envelope={envelope} hasForensics={!!gen.data.hasForensics} onDone={() => gen.refetch()} />
+          <ExecutionPane key={runId} runId={runId} status={gen.data.executionStatus} envelope={envelope} hasForensics={!!gen.data.hasForensics} onDone={() => gen.refetch()} plain={auto} />
         )}
-        {runId && (
+        {!auto && runId && (
           <div style={{ marginTop: 20 }}>
             <UsagePanel subject={runId} refreshKey={`${gen.data?.status}-${gen.data?.executionStatus}`}
               live={gen.data?.status === "Generating"} />
           </div>
         )}
-        {runId && (
+        {!auto && runId && (
           <div style={{ marginTop: 20 }}>
             <TraceLinks subject={runId} refreshKey={`${gen.data?.status}-${gen.data?.executionStatus}`} />
           </div>
@@ -198,7 +250,7 @@ export function RunPage() {
 // Matches the backend cap (UpdateSignatureDescriptionValidator.MaxChars).
 const MAX_DESCRIPTION_CHARS = 50_000;
 
-function ContextPane({ sigId, description }: { sigId: string | undefined; description: string }) {
+function ContextPane({ sigId, description, plain }: { sigId: string | undefined; description: string; plain?: boolean }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(description);
   const [fileName, setFileName] = useState("");
@@ -265,7 +317,7 @@ function ContextPane({ sigId, description }: { sigId: string | undefined; descri
         }}
       >
         <div style={{ fontSize: 11, color: "var(--text-3)", fontFamily: "var(--f-mono)" }}>
-          context · passed to the planner
+          {plain ? "about your app · Mazda reads this every time" : "context · passed to the planner"}
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           {editing && (
@@ -411,7 +463,17 @@ function PromptPane({
   replanning,
   onStartReplan,
   onCancelReplan,
+  plain,
+  onStopPlan,
+  stoppingPlan,
+  onStopRun,
+  stoppingRun,
 }: {
+  plain?: boolean;
+  onStopPlan: () => void;
+  stoppingPlan: boolean;
+  onStopRun: () => void;
+  stoppingRun: boolean;
   prompt: string;
   onPromptChange: (v: string) => void;
   onPlan: () => void;
@@ -441,7 +503,7 @@ function PromptPane({
         }}
       >
         <div style={{ fontSize: 11, color: "var(--text-3)", fontFamily: "var(--f-mono)" }}>
-          {replanning ? "prompt · starts a new run" : "prompt"}
+          {plain ? (replanning ? "what you want done · a new request" : "what you want done") : replanning ? "prompt · starts a new run" : "prompt"}
         </div>
         {gen && (
           <MiniBtn
@@ -473,22 +535,36 @@ function PromptPane({
       <div style={{ marginTop: 12, display: "flex", gap: 10, alignItems: "center" }}>
         {!gen && (
           <BtnPrimary onClick={onPlan} disabled={planning || !prompt.trim()}>
-            {planning ? "Planning…" : "Plan"}
+            {planning ? "Planning…" : plain ? "Show me the plan" : "Plan"}
           </BtnPrimary>
         )}
         {replanning && (
           <BtnPrimary onClick={onPlan} disabled={planning || !prompt.trim() || !changed}>
-            {planning ? "Planning…" : "Plan new run"}
+            {planning ? "Planning…" : plain ? "Show me the plan" : "Plan new run"}
           </BtnPrimary>
+        )}
+        {planning && (
+          <span title="Stop planning. Nothing has been done on the page yet.">
+            <BtnGhost onClick={onStopPlan} disabled={stoppingPlan}>
+              {stoppingPlan ? "Stopping…" : "■ Stop"}
+            </BtnGhost>
+          </span>
         )}
         {gen && !replanning && canExecute && (
           <BtnPrimary onClick={onExecute} disabled={executing}>
-            {executing ? "Starting…" : "Execute plan"}
+            {executing ? "Starting…" : plain ? "Do it" : "Execute plan"}
           </BtnPrimary>
         )}
+        {running && (
+          <span title="Stop the run. The step in progress is cut off; the steps after it do not run. What is already done on the page stays done.">
+            <BtnGhost onClick={onStopRun} disabled={stoppingRun}>
+              {stoppingRun ? "Stopping…" : "■ Stop"}
+            </BtnGhost>
+          </span>
+        )}
         {gen && (
-          <Pill tone={gen.status === "Ready" ? "ok" : gen.status === "Failed" ? "err" : gen.status === "Declined" ? "warn" : "info"}>
-            {gen.status}
+          <Pill tone={gen.status === "Ready" ? "ok" : gen.status === "Failed" ? "err" : gen.status === "Declined" || gen.status === "Stopped" ? "warn" : "info"}>
+            {plain ? PLAIN_STATUS[gen.status] ?? gen.status : gen.status}
           </Pill>
         )}
         {gen?.executionStatus && gen.executionStatus !== "Idle" && (
@@ -498,16 +574,42 @@ function PromptPane({
                 ? "ok"
                 : gen.executionStatus === "Running"
                 ? "info"
+                : gen.executionStatus === "Cancelled"
+                ? "warn"
                 : "err"
             }
           >
-            exec: {gen.executionStatus}
+            {plain ? PLAIN_EXECUTION[gen.executionStatus] ?? gen.executionStatus : `exec: ${gen.executionStatus}`}
           </Pill>
         )}
-        {gen && <RunCost id={gen.id} />}
+        {gen && !plain && <RunCost id={gen.id} />}
       </div>
     </div>
   );
+}
+
+const PLAIN_STATUS: Record<string, string> = {
+  Pending: "waiting",
+  Generating: "planning…",
+  Ready: "plan ready",
+  Failed: "couldn't plan",
+  Declined: "can't do this",
+  Stopped: "you stopped it",
+};
+
+const PLAIN_EXECUTION: Record<string, string> = {
+  Running: "doing it…",
+  Passed: "done",
+  FailedTest: "a step didn't work",
+  Errored: "couldn't run",
+  Cancelled: "you stopped it",
+};
+
+/** A step's arguments for people: `index: 11, role: «محور مبنا»`. */
+function plainArgs(args: Record<string, unknown>): string {
+  return Object.entries(args)
+    .map(([k, v]) => `${humanName(k).toLowerCase()}: ${typeof v === "string" ? `«${v}»` : JSON.stringify(v)}`)
+    .join(", ");
 }
 
 // ── State snapshot pane ──────────────────────────────────────────────
@@ -536,9 +638,9 @@ function StatePane({ state }: { state: GatheredStateBlob }) {
 
 // ── Plan pane ────────────────────────────────────────────────────────
 
-function PlanPane({ plan }: { plan: PlanBlob }) {
+function PlanPane({ plan, plain }: { plan: PlanBlob; plain?: boolean }) {
   return (
-    <Section title="Plan" subtitle={`${plan.steps.length} step${plan.steps.length === 1 ? "" : "s"}`}>
+    <Section title={plain ? "Mazda's plan" : "Plan"} subtitle={`${plan.steps.length} step${plan.steps.length === 1 ? "" : "s"}`}>
       {plan.reasoning && (
         <div style={{ fontSize: 13, color: "var(--text-2)", marginBottom: 12, fontStyle: "italic" }}>
           {plan.reasoning}
@@ -546,7 +648,9 @@ function PlanPane({ plan }: { plan: PlanBlob }) {
       )}
       {plan.steps.length === 0 ? (
         <div style={{ fontSize: 13, color: "var(--text-3)" }}>
-          The planner emitted an empty plan — usually means the prompt didn't ground into the state.
+          {plain
+            ? "Mazda can't do this with what it has learned so far. Teach it the task on the Learn step, then build the functions again."
+            : "The planner emitted an empty plan — usually means the prompt didn't ground into the state."}
         </div>
       ) : (
         <ol
@@ -576,10 +680,19 @@ function PlanPane({ plan }: { plan: PlanBlob }) {
                 {String(i + 1).padStart(2, "0")}
               </span>
               <div>
-                <div style={{ fontFamily: "var(--f-mono)", fontSize: 13 }}>
-                  {s.call}
-                  <span style={{ color: "var(--text-3)" }}>({formatArgs(s.args)})</span>
-                </div>
+                {plain ? (
+                  <div style={{ fontSize: 13.5 }}>
+                    {humanName(s.call)}
+                    {Object.keys(s.args).length > 0 && (
+                      <span style={{ color: "var(--text-3)" }}> — {plainArgs(s.args)}</span>
+                    )}
+                  </div>
+                ) : (
+                  <div style={{ fontFamily: "var(--f-mono)", fontSize: 13 }}>
+                    {s.call}
+                    <span style={{ color: "var(--text-3)" }}>({formatArgs(s.args)})</span>
+                  </div>
+                )}
               </div>
             </li>
           ))}
@@ -612,15 +725,17 @@ function ExecutionPane({
   envelope,
   hasForensics,
   onDone,
+  plain,
 }: {
   runId: string;
   status: string;
   envelope: ExecutionEnvelopeBlob | null;
   hasForensics: boolean;
   onDone: () => void;
+  plain?: boolean;
 }) {
   // Page snapshot of the failing step, when the run stored one.
-  const forensics = useRunForensics(runId, hasForensics && envelope?.outcome === "failed");
+  const forensics = useRunForensics(runId, !plain && hasForensics && envelope?.outcome === "failed" && status !== "Cancelled");
   const [events, setEvents] = useState<LiveEvent[]>([]);
   const [rawLog, setRawLog] = useState<string[]>([]);
   const esRef = useRef<EventSource | null>(null);
@@ -669,10 +784,13 @@ function ExecutionPane({
   const steps: StepResultBlob[] = envelope?.steps ?? deriveStepsFromEvents(events);
 
   return (
-    <Section title="Execution" subtitle={status === "Running" ? "live" : status}>
+    <Section
+      title={plain ? "What Mazda did" : "Execution"}
+      subtitle={plain ? PLAIN_EXECUTION[status] ?? status : status === "Running" ? "live" : status}
+    >
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {steps.map((s) => (
-          <StepRow key={s.id} step={s} />
+          <StepRow key={s.id} step={s} plain={plain} />
         ))}
         {steps.length === 0 && (
           <div style={{ fontSize: 12, color: "var(--text-3)" }}>
@@ -681,20 +799,34 @@ function ExecutionPane({
         )}
       </div>
 
-      {envelope && (
+      {envelope && status === "Cancelled" && (
+        <div style={{ marginTop: 16, display: "flex", gap: 8, alignItems: "center" }}>
+          <Pill tone="warn">{plain ? "You stopped it" : "Stopped"}</Pill>
+          <span style={{ fontSize: 11, color: "var(--text-3)", fontFamily: plain ? "var(--f-sans)" : "var(--f-mono)" }}>
+            {plain
+              ? `You stopped it after ${envelope.stepsExecuted} of ${envelope.stepsTotal} steps. What was done on the page stays done.`
+              : `stopped by the author · ${envelope.stepsExecuted} / ${envelope.stepsTotal} executed`}
+          </span>
+        </div>
+      )}
+      {envelope && status !== "Cancelled" && (
         <div style={{ marginTop: 16, display: "flex", gap: 8, alignItems: "center" }}>
           <Pill tone={envelope.outcome === "ok" ? "ok" : "err"}>
-            {envelope.outcome === "ok" ? "Passed" : "Failed"}
+            {envelope.outcome === "ok" ? (plain ? "Done" : "Passed") : plain ? "Stopped" : "Failed"}
           </Pill>
-          <span style={{ fontSize: 11, color: "var(--text-3)", fontFamily: "var(--f-mono)" }}>
-            {envelope.stepsExecuted} / {envelope.stepsTotal} executed
+          <span style={{ fontSize: 11, color: "var(--text-3)", fontFamily: plain ? "var(--f-sans)" : "var(--f-mono)" }}>
+            {plain
+              ? envelope.outcome === "ok"
+                ? `All ${envelope.stepsTotal} steps done.`
+                : `Stopped after ${envelope.stepsExecuted} of ${envelope.stepsTotal} steps. Validate the functions, then try again.`
+              : `${envelope.stepsExecuted} / ${envelope.stepsTotal} executed`}
           </span>
         </div>
       )}
 
       {forensics.data && <FailureSnapshot bundle={forensics.data} report={forensics.data.report} />}
 
-      {rawLog.length > 0 && (
+      {!plain && rawLog.length > 0 && (
         <details style={{ marginTop: 16 }}>
           <summary style={{ cursor: "pointer", fontSize: 11, color: "var(--text-3)", fontFamily: "var(--f-mono)" }}>
             raw log ({rawLog.length} lines)
@@ -721,8 +853,28 @@ function ExecutionPane({
   );
 }
 
-function StepRow({ step }: { step: StepResultBlob }) {
+function StepRow({ step, plain }: { step: StepResultBlob; plain?: boolean }) {
   const tone = step.status === "ok" ? "ok" : step.status === "failed" ? "err" : "neutral";
+  if (plain)
+    return (
+      <div
+        style={{
+          display: "flex",
+          gap: 12,
+          alignItems: "flex-start",
+          padding: "10px 14px",
+          background: "var(--glass-1)",
+          border: "1px solid var(--glass-stroke-2)",
+          borderRadius: 8,
+        }}
+      >
+        <Pill tone={tone}>{step.status === "ok" ? "done" : step.status === "failed" ? "didn't work" : step.status === "skipped" ? "not done" : "…"}</Pill>
+        <div>
+          <div style={{ fontSize: 13.5 }}>{humanName(step.call)}</div>
+          {step.error && <div style={{ fontSize: 12, color: "#f0a89e", marginTop: 4 }}>{step.error.message}</div>}
+        </div>
+      </div>
+    );
   return (
     <div
       style={{

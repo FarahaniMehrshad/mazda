@@ -45,15 +45,20 @@ export const recordingsApi = {
   update: (id: string, body: { label?: string; useForGrounding?: boolean; intent?: string }) =>
     api.patch<RecordingDto>(`/api/recordings/${id}`, body),
   remove: (id: string) => api.del<void>(`/api/recordings/${id}`),
+  /** AutoPilot: learn from a recording again after it could not be learned from. */
+  learn: (id: string) => api.post<RecordingDto>(`/api/recordings/${id}/learn`, {}),
 };
 
 const listKey = (sigId: string | undefined) => ["recordings", sigId];
 
-export function useRecordings(sigId: string | undefined) {
+/** With `pollWhileLearning` (AutoPilot), the list refreshes while a recording is being learned from. */
+export function useRecordings(sigId: string | undefined, opts?: { pollWhileLearning?: boolean }) {
   return useQuery({
     queryKey: listKey(sigId),
     queryFn: () => recordingsApi.list(sigId!),
     enabled: !!sigId,
+    refetchInterval: (q) =>
+      opts?.pollWhileLearning && (q.state.data ?? []).some((r) => learnState(r) === "learning") ? 3000 : false,
   });
 }
 
@@ -120,4 +125,27 @@ export function useUpdateRecording(sigId: string | undefined) {
 export function useDeleteRecording(sigId: string | undefined) {
   const invalidate = useInvalidateList(sigId);
   return useMutation({ mutationFn: recordingsApi.remove, onSuccess: invalidate });
+}
+
+/** AutoPilot: learn from a recording again. */
+export function useRetryLearn(sigId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => recordingsApi.learn(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: listKey(sigId) }),
+  });
+}
+
+/** Where an AutoPilot recording stands, in plain words. */
+export type LearnState = "recording" | "learning" | "learned" | "failed" | "empty" | "unfinished";
+
+export function learnState(r: RecordingDto): LearnState {
+  if (r.status === "Recording" || r.status === "Stopping") return "recording";
+  if (r.status !== "Completed") return "unfinished";
+  if (r.appliedAt) return "learned";
+  if (r.learnError) return "failed";
+  // A "learn automatically" section is applied by its run, not one by one.
+  if (r.autoLearnSectionId) return "unfinished";
+  if (r.actionCount === 0) return "empty";
+  return "learning";
 }

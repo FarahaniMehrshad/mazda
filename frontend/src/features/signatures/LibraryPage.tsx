@@ -102,7 +102,7 @@ function SignatureCard({ sig }: { sig: SignatureDto }) {
         cursor: "pointer",
         transition: "transform 120ms ease, box-shadow 200ms ease",
       }}
-      onClick={() => navigate(`/signatures/${sig.id}`)}
+      onClick={() => navigate(sig.mode === "AutoPilot" ? `/signatures/${sig.id}/learn` : `/signatures/${sig.id}`)}
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
@@ -123,7 +123,7 @@ function SignatureCard({ sig }: { sig: SignatureDto }) {
           <div>
             <div style={{ fontWeight: 500, fontSize: 14, color: "var(--text-1)" }}>{sig.name}</div>
             <div style={{ fontSize: 11, color: "var(--text-3)", fontFamily: "var(--f-mono)" }}>
-              v{sig.version} · {sig.type}
+              {sig.mode === "AutoPilot" ? "AutoPilot" : `v${sig.version} · ${sig.type}`}
             </div>
           </div>
         </div>

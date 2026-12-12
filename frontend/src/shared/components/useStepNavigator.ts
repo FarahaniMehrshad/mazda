@@ -37,6 +37,9 @@ export function useStepNavigator(ctx: StepNavigatorContext | null): (step: numbe
       if (!ctx) return;
       const sigId = ctx.signatureId;
       switch (step) {
+        case 0:
+          navigate(`/signatures/${sigId}/learn`);
+          return;
         case 1:
           // Only navigable from a fresh signature workflow. From a run
           // we'd be abandoning the run id silently — skip instead.

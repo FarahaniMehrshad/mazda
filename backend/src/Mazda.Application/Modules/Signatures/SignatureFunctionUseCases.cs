@@ -30,7 +30,14 @@ public record SignatureFunctionDto(
     string Preconditions,
     string Body,
     int Order,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt,
+    // The latest verdict validation gave this function; null when never checked.
+    LastValidationDto? LastValidation = null);
+
+/// <param name="Verdict">Works, Fixed, Broken or Skipped.</param>
+/// <param name="Undone">The author undid this fix: the body is the one before it again.</param>
+/// <param name="ChangedSince">The function changed after this check, so it may no longer hold.</param>
+public record LastValidationDto(string Verdict, string Summary, string Problem, DateTime At, bool Undone, bool ChangedSince);
 
 internal static class SignatureFunctionMapper
 {
@@ -84,7 +91,7 @@ internal static class SignatureFunctionMapper
 public record ListSignatureFunctionsQuery(Guid SignatureId)
     : IRequest<Result<IReadOnlyList<SignatureFunctionDto>>>;
 
-public class ListSignatureFunctionsHandler(ISignatureRepository repo, ICurrentUser me)
+public class ListSignatureFunctionsHandler(ISignatureRepository repo, Mazda.Application.Modules.Validation.IValidationRepository validations, ICurrentUser me)
     : IRequestHandler<ListSignatureFunctionsQuery, Result<IReadOnlyList<SignatureFunctionDto>>>
 {
     public async Task<Result<IReadOnlyList<SignatureFunctionDto>>> Handle(
@@ -98,13 +105,27 @@ public class ListSignatureFunctionsHandler(ISignatureRepository repo, ICurrentUs
         if (sig is null)
             return Result.Failure<IReadOnlyList<SignatureFunctionDto>>(Error.NotFound("Signature"));
 
+        var latest = LatestVerdicts(await validations.ListFinishedForFunctionsAsync(sig.Functions.Select(f => f.Id).ToList(), ct));
         var dtos = sig.Functions
             .OrderBy(f => f.Order)
             .ThenBy(f => f.Name, StringComparer.Ordinal)
-            .Select(f => f.ToDto())
+            .Select(f => f.ToDto() with { LastValidation = latest.TryGetValue(f.Id, out var v) ? Describe(f, v) : null })
             .ToList();
 
         return Result.Success<IReadOnlyList<SignatureFunctionDto>>(dtos);
+    }
+
+    /// <summary>Each function's most recent finished result.</summary>
+    public static IReadOnlyDictionary<Guid, Mazda.Domain.Modules.Validation.FunctionValidation> LatestVerdicts(
+        IEnumerable<Mazda.Domain.Modules.Validation.FunctionValidation> rows)
+        => rows.GroupBy(r => r.FunctionId).ToDictionary(g => g.Key, g => g.OrderByDescending(r => r.FinishedAt).First());
+
+    public static LastValidationDto Describe(SignatureFunction f, Mazda.Domain.Modules.Validation.FunctionValidation v)
+    {
+        var at = v.FinishedAt ?? v.UpdatedAt;
+        // A kept fix saves the body just before the result is finished; a later edit is a real change.
+        var changed = !v.Undone && f.UpdatedAt > at.AddSeconds(5);
+        return new LastValidationDto(v.Verdict.ToString(), v.Summary, v.Problem, at, v.Undone, changed);
     }
 }
 

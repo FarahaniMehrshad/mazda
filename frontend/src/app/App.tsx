@@ -1,7 +1,9 @@
+import { ManualOnlyRoute } from "@/features/signatures/ManualOnlyRoute";
 import { useEffect } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RequireAuth } from "./RequireAuth";
+import { LlmActivityBar } from "@/shared/components/LlmActivityBar";
 import { useAuthStore } from "@/features/auth/useAuth";
 import { AuthPage } from "@/features/auth/AuthPage";
 import { StudioPage } from "@/features/studio/StudioPage";
@@ -41,10 +43,10 @@ export function App() {
           <Route path="/" element={<RequireAuth><StudioPage /></RequireAuth>} />
           <Route path="/signatures" element={<RequireAuth><LibraryPage /></RequireAuth>} />
           <Route path="/signatures/new" element={<RequireAuth><UploadPage /></RequireAuth>} />
-          <Route path="/signatures/:id" element={<RequireAuth><EditorPage /></RequireAuth>} />
-          <Route path="/signatures/:id/informational" element={<RequireAuth><InformationalReviewPage /></RequireAuth>} />
-          <Route path="/signatures/:id/relationships" element={<RequireAuth><RelationshipsPage /></RequireAuth>} />
-          <Route path="/signatures/:id/flows" element={<RequireAuth><UserFlowsPage /></RequireAuth>} />
+          <Route path="/signatures/:id" element={<RequireAuth><ManualOnlyRoute><EditorPage /></ManualOnlyRoute></RequireAuth>} />
+          <Route path="/signatures/:id/informational" element={<RequireAuth><ManualOnlyRoute><InformationalReviewPage /></ManualOnlyRoute></RequireAuth>} />
+          <Route path="/signatures/:id/relationships" element={<RequireAuth><ManualOnlyRoute><RelationshipsPage /></ManualOnlyRoute></RequireAuth>} />
+          <Route path="/signatures/:id/flows" element={<RequireAuth><ManualOnlyRoute><UserFlowsPage /></ManualOnlyRoute></RequireAuth>} />
           <Route path="/signatures/:id/functions" element={<RequireAuth><FunctionsPage /></RequireAuth>} />
           {/* "Learn by watching" — record a session on the attached tab. */}
           <Route path="/signatures/:id/learn" element={<RequireAuth><LearnPage /></RequireAuth>} />
@@ -64,6 +66,8 @@ export function App() {
           <Route path="/usage" element={<RequireAuth><UsagePage /></RequireAuth>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        {/* On every page: what Mazda is waiting for from the AI, and for how long. */}
+        <LlmActivityBar />
       </BrowserRouter>
     </QueryClientProvider>
   );

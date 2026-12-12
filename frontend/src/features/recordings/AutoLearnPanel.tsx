@@ -51,11 +51,14 @@ export function AutoLearnPanel({
   attached,
   attachedOrigin,
   onApplied,
+  plain,
 }: {
   sigId: string;
   attached: boolean;
   attachedOrigin: string;
   onApplied: (msg: string) => void;
+  /** AutoPilot: no agent log, costs, sites or apply buttons; what is learned is applied by itself. */
+  plain?: boolean;
 }) {
   const runs = useAutoLearnRuns(sigId);
   const list = runs.data ?? [];
@@ -108,6 +111,7 @@ export function AutoLearnPanel({
           sigId={sigId}
           attached={attached}
           attachedOrigin={attachedOrigin}
+          plain={plain}
           onStarted={(r) => {
             setCreating(false);
             setSelectedId(r.id);
@@ -115,7 +119,7 @@ export function AutoLearnPanel({
           onCancel={list.length > 0 ? () => setCreating(false) : undefined}
         />
       ) : (
-        <RunView key={run.id} sigId={sigId} run={run} onApplied={onApplied} />
+        <RunView key={run.id} sigId={sigId} run={run} onApplied={onApplied} plain={plain} />
       )}
     </div>
   );
@@ -133,12 +137,14 @@ function SetupCard({
   attachedOrigin,
   onStarted,
   onCancel,
+  plain,
 }: {
   sigId: string;
   attached: boolean;
   attachedOrigin: string;
   onStarted: (run: AutoLearnRunDto) => void;
   onCancel?: () => void;
+  plain?: boolean;
 }) {
   const start = useStartAutoLearn(sigId);
   const [accepted, setAccepted] = useState(false);
@@ -183,11 +189,18 @@ function SetupCard({
     >
       <div className="mz-eyebrow">LET MAZDA EXPLORE</div>
       <div style={{ fontSize: 13, color: "var(--text-3)", lineHeight: 1.55 }}>
-        Open the app you want learned in your attached tab, signed in. Claude
-        Code or Codex (whichever Settings uses) then explores it on its own for the time you pick. It works one
-        section at a time (an area of the app and one thing to try there), and
-        each section becomes its own small recording that Mazda analyzes as it
-        goes. Afterwards you review what it learned, grouped by area.
+        {plain ? (
+          "Open your app in the attached Chrome tab, signed in. Mazda then tries it by itself for the time you " +
+          "pick, one part of the app at a time, and learns from everything it does."
+        ) : (
+          <>
+            Open the app you want learned in your attached tab, signed in. Claude
+            Code or Codex (whichever Settings uses) then explores it on its own for the time you pick. It works one
+            section at a time (an area of the app and one thing to try there), and
+            each section becomes its own small recording that Mazda analyzes as it
+            goes. Afterwards you review what it learned, grouped by area.
+          </>
+        )}
       </div>
 
       <div style={warnBox}>
@@ -274,16 +287,18 @@ function SetupCard({
           }}
         />
       </Field>
-      <Field
-        label="The app's sites"
-        hint="Mazda never follows links away from these (space or comma separated)."
-      >
-        <input
-          value={origins}
-          onChange={(e) => setOrigins(e.target.value)}
-          style={inputStyle}
-        />
-      </Field>
+      {!plain && (
+        <Field
+          label="The app's sites"
+          hint="Mazda never follows links away from these (space or comma separated)."
+        >
+          <input
+            value={origins}
+            onChange={(e) => setOrigins(e.target.value)}
+            style={inputStyle}
+          />
+        </Field>
+      )}
 
       {!attached && (
         <Pill tone="warn">
@@ -348,10 +363,12 @@ function RunView({
   sigId,
   run,
   onApplied,
+  plain,
 }: {
   sigId: string;
   run: AutoLearnRunDto;
   onApplied: (msg: string) => void;
+  plain?: boolean;
 }) {
   const stop = useStopAutoLearn(sigId);
   const apply = useApplyAutoLearn(sigId);
@@ -420,9 +437,13 @@ function RunView({
           break;
         case "analysis":
         case "exploring-finished":
-        case "run-finished":
         case "call-finished":
           refresh();
+          break;
+        case "applied": // AutoPilot applied what the run learned
+        case "run-finished":
+          refresh();
+          recordings.refetch();
           break;
         case "covered":
           add({ key, kind: "info", ok: true, text: `Nothing left to try: ${e.reason}` });
@@ -552,9 +573,9 @@ function RunView({
         <span style={{ fontSize: 13 }}>
           {plural(run.sections.length, "section")} in {plural(areas.length, "area")}
         </span>
-        {analyzing > 0 && <Pill tone="info">analyzing {analyzing}…</Pill>}
-        {run.costUsd > 0 && <Pill>agent {fmtUsd(run.costUsd)}</Pill>}
-        {live && cliUsage && (
+        {analyzing > 0 && <Pill tone="info">{plain ? "learning…" : `analyzing ${analyzing}…`}</Pill>}
+        {!plain && run.costUsd > 0 && <Pill>agent {fmtUsd(run.costUsd)}</Pill>}
+        {!plain && live && cliUsage && (
           <span style={{ fontSize: 12, color: "var(--text-3)" }}>{cliUsage}</span>
         )}
         <span style={{ flex: 1 }} />
@@ -564,12 +585,15 @@ function RunView({
             {stop.isPending ? "Stopping…" : "■ Stop"}
           </BtnGhost>
         )}
-        <BtnPrimary
-          onClick={() => onApply()}
-          disabled={ready.length === 0 || apply.isPending}
-        >
-          {apply.isPending ? "Applying…" : `Apply all (${ready.length})`}
-        </BtnPrimary>
+        {/* AutoPilot applies by itself when the run ends; the button stays only for what is left over. */}
+        {(!plain || (!live && ready.length > 0)) && (
+          <BtnPrimary
+            onClick={() => onApply()}
+            disabled={ready.length === 0 || apply.isPending}
+          >
+            {apply.isPending ? "Applying…" : plain ? "Use what it learned" : `Apply all (${ready.length})`}
+          </BtnPrimary>
+        )}
       </div>
       {run.error && <Pill tone="err">{run.error}</Pill>}
       {run.focus && (
@@ -580,7 +604,18 @@ function RunView({
         </div>
       )}
 
-      {exploring && (
+      {exploring && plain && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ fontSize: 13, color: "var(--text-2)" }}>
+            {current ? `Now trying: ${current.area} — ${current.intent}` : "Choosing what to try next…"}
+          </div>
+          {recordingId && (
+            <RecordingFeed key={recordingId} recordingId={recordingId} plain onEnd={() => setTimeout(refresh, 300)} />
+          )}
+        </div>
+      )}
+
+      {exploring && !plain && (
         <div
           style={{
             display: "grid",
@@ -642,7 +677,7 @@ function RunView({
                 {plural(a.sections.length, "section")}
               </span>
               <span style={{ flex: 1 }} />
-              {applicable > 0 && (
+              {!plain && applicable > 0 && (
                 <BtnGhost
                   onClick={() => onApply(a.name)}
                   disabled={apply.isPending}
@@ -658,13 +693,14 @@ function RunView({
                 applied={!!s.recordingId && appliedRecordings.has(s.recordingId)}
                 opening={openingId === s.id}
                 onReview={() => onReview(s)}
+                plain={plain}
               />
             ))}
           </div>
         );
       })}
 
-      {!live && run.sections.length > 0 && (
+      {!plain && !live && run.sections.length > 0 && (
         <div style={{ fontSize: 12, color: "var(--text-3)", lineHeight: 1.55 }}>
           Each section has its own recording in “Watch me” (marked <b>auto</b>),
           where you can look at its episodes or analyze it again. Sections that
@@ -696,12 +732,32 @@ function SectionRow({
   applied,
   opening,
   onReview,
+  plain,
 }: {
   section: AutoLearnSectionDto;
   applied: boolean;
   opening: boolean;
   onReview: () => void;
+  plain?: boolean;
 }) {
+  if (plain) {
+    const state = applied
+      ? { tone: "ok" as const, text: "Learned" }
+      : s.analysis === "Queued" || s.analysis === "Running"
+        ? { tone: "info" as const, text: "Learning…" }
+        : s.analysis === "Failed"
+          ? { tone: "err" as const, text: "Couldn't learn" }
+          : null;
+    return (
+      <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--glass-stroke)", display: "flex", flexDirection: "column", gap: 6 }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <span style={{ fontSize: 13.5, flex: 1, minWidth: 180 }}>{s.intent}</span>
+          {state && <Pill tone={state.tone}>{state.text}</Pill>}
+        </div>
+        {s.learned && <div style={{ fontSize: 12, color: "var(--text-2)", lineHeight: 1.5 }}>{s.learned}</div>}
+      </div>
+    );
+  }
   return (
     <div
       style={{

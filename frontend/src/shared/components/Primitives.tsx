@@ -135,7 +135,10 @@ export function ScreenShell({ children }: ScreenShellProps) {
 }
 
 interface StepIndicatorProps {
-  step: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  /** 0 is Learn, which only AutoPilot shows as a step. */
+  step: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  /** AutoPilot shows four plain steps (Learn, Functions, Validate, Run) instead of eight. */
+  autopilot?: boolean;
   /**
    * Optional click handler. When provided, each step becomes a button-like
    * clickable target — cursor pointer, hover affordance, keyboard-focusable.
@@ -153,23 +156,34 @@ interface StepIndicatorProps {
 // single Run page (step 8) because gather+plan+execute is now one coherent
 // flow rather than four hand-driven substeps.
 const STEPS = [
-  { n: "01", t: "Upload" },
-  { n: "02", t: "Interactable" },
-  { n: "03", t: "Informational" },
-  { n: "04", t: "Relationships" },
-  { n: "05", t: "User flows" },
-  { n: "06", t: "Functions" },
-  { n: "07", t: "Validate" },
-  { n: "08", t: "Run" },
+  { n: "01", t: "Upload", step: 1 },
+  { n: "02", t: "Interactable", step: 2 },
+  { n: "03", t: "Informational", step: 3 },
+  { n: "04", t: "Relationships", step: 4 },
+  { n: "05", t: "User flows", step: 5 },
+  { n: "06", t: "Functions", step: 6 },
+  { n: "07", t: "Validate", step: 7 },
+  { n: "08", t: "Run", step: 8 },
 ];
 
-export function StepIndicator({ step, onStepClick }: StepIndicatorProps) {
+// AutoPilot: the same pages a non-developer needs, numbered for them. The
+// `step` is still the page's number, so one navigator serves both modes.
+const AUTOPILOT_STEPS = [
+  { n: "01", t: "Learn", step: 0 },
+  { n: "02", t: "Functions", step: 6 },
+  { n: "03", t: "Validate", step: 7 },
+  { n: "04", t: "Run", step: 8 },
+];
+
+export function StepIndicator({ step, onStepClick, autopilot }: StepIndicatorProps) {
+  const steps = autopilot ? AUTOPILOT_STEPS : STEPS;
+  const current = steps.findIndex((s) => s.step === step);
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-      {STEPS.map((s, i) => {
-        const idx = i + 1;
-        const on = idx === step;
-        const done = idx < step;
+      {steps.map((s, i) => {
+        const idx = s.step;
+        const on = i === current;
+        const done = i < current;
         // Render the step body once, then conditionally wrap it in a button
         // when navigation is wired up. Keeps the visual mapping a one-source-
         // of-truth — clickable steps look identical to passive ones except
@@ -210,7 +224,7 @@ export function StepIndicator({ step, onStepClick }: StepIndicatorProps) {
               <button
                 type="button"
                 onClick={() => onStepClick(idx)}
-                aria-label={`Go to step ${idx}: ${s.t}`}
+                aria-label={`Go to step ${s.n}: ${s.t}`}
                 aria-current={on ? "step" : undefined}
                 style={{
                   background: "transparent",
@@ -235,7 +249,7 @@ export function StepIndicator({ step, onStepClick }: StepIndicatorProps) {
             ) : (
               body
             )}
-            {idx < STEPS.length && (
+            {i < steps.length - 1 && (
               <div style={{ width: 18, height: 1, background: "var(--glass-stroke-2)" }} />
             )}
           </div>

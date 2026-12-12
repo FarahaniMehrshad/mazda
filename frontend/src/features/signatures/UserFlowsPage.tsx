@@ -24,6 +24,7 @@ import { Icon } from "@/shared/icons/Icon";
 import { useSignature, useGenerateFlows, useSaveFlows } from "./api";
 import { ApiError } from "@/shared/api/client";
 import type { UserFlowsGraph } from "@/shared/api/types";
+import { ModeSwitch } from "./WizardBar";
 import { useStepNavigator } from "@/shared/components/useStepNavigator";
 
 const NODE_W = 220;
@@ -223,7 +224,10 @@ export function UserFlowsPage() {
           overflow: "hidden",
         }}
       >
-        <StepIndicator step={5} onStepClick={onStepClick} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+          <StepIndicator step={5} onStepClick={onStepClick} />
+          {signature && <ModeSwitch sig={signature} step={5} />}
+        </div>
         <div
           style={{
             display: "grid",

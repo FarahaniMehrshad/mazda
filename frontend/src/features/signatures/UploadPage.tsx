@@ -11,6 +11,8 @@ import {
 import { Icon } from "@/shared/icons/Icon";
 import { useAnalyzeComponent, useSaveSignature, useUpdateSignatureDescription } from "./api";
 import { ApiError } from "@/shared/api/client";
+import type { SignatureMode } from "@/shared/api/types";
+import { AutoPilotCreate, ModeChooser } from "./NewSignature";
 
 /**
  * Files we silently drop because `file.text()` on them returns replacement-
@@ -325,7 +327,18 @@ async function bundleFiles(
   };
 }
 
+/**
+ * A new signature starts by choosing how to work on it: AutoPilot (a name and a
+ * description, then Mazda learns by watching) or Manual (this upload page).
+ */
 export function UploadPage() {
+  const [mode, setMode] = useState<SignatureMode | null>(null);
+  if (mode === null) return <ModeChooser onPick={setMode} />;
+  if (mode === "AutoPilot") return <AutoPilotCreate onBack={() => setMode(null)} />;
+  return <ManualUpload />;
+}
+
+function ManualUpload() {
   const navigate = useNavigate();
   const analyze = useAnalyzeComponent();
   const save = useSaveSignature();
