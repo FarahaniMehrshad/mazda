@@ -105,7 +105,7 @@ public sealed class ValidationToolbox(
                 ["explanation"] = Str("One or two sentences: what was wrong and what the change does."),
             }, "body", "explanation")));
         tools.Add(Tool("report", "Give the verdict for the function under test. Your turn ends after this. works and fixed are accepted only " +
-                                 $"after {RequiredPasses} passing runs of the current body (with different arguments when it takes any).",
+                                 $"after {RequiredPasses} passing runs in a row of the current body (with different arguments when it takes any).",
             Schema(new JsonObject
             {
                 ["verdict"] = new JsonObject
@@ -130,14 +130,15 @@ public sealed class ValidationToolbox(
         if (call.IsOver) return new ToolReply("This turn is over. Stop now.", true);
         Interlocked.Increment(ref call.ToolCalls);
         args ??= new JsonObject();
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, run.Cts.Token);
+        // The turn's token too: when the turn ends (reported, out of time, stopped), a tool still running stops.
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, run.Cts.Token, call.TurnCts.Token);
         try
         {
             return name switch
             {
                 "run_function" => await RunFunctionAsync(run, call, args, linked.Token),
                 "update_body" => await UpdateBodyAsync(run, call, args, linked.Token),
-                "report" => Report(run, call, args),
+                "report" => await ReportAsync(run, call, args, linked.Token),
                 "act" => await ActAsync(run, call, args, linked.Token),
                 _ when BrowserTools.Contains(name) && AutoLearnToolbox.ToCommand(name, args) is { } cmd
                     => await BrowserAsync(run, call, name, args, cmd, linked.Token),
@@ -145,6 +146,8 @@ public sealed class ValidationToolbox(
             };
         }
         catch (ObjectDisposedException) { return new ToolReply("This turn is over. Stop now.", true); }
+        catch (OperationCanceledException) when (call.TurnCts.IsCancellationRequested && !ct.IsCancellationRequested)
+        { return new ToolReply("This turn is over. Stop now.", true); }
     }
 
     // ── run_function ─────────────────────────────────────────────────
@@ -163,6 +166,19 @@ public sealed class ValidationToolbox(
         if (argsNode is null) return new ToolReply("args must be an object, like {\"index\": 0}.", true);
         var argsJson = argsNode.ToJsonString();
 
+        // The gate first: update_body changes the body under it, and the body read below is the one that runs,
+        // so a pass is only ever counted for the body CurrentBody names.
+        await call.Gate.WaitAsync(ct);
+        try
+        {
+            if (call.IsOver) return new ToolReply("This turn is over. Stop now.", true);
+            return await RunFunctionLockedAsync(run, call, name, argsNode, argsJson, ct);
+        }
+        finally { call.Gate.Release(); }
+    }
+
+    private async Task<ToolReply> RunFunctionLockedAsync(LiveValidation run, LiveValidationCall call, string name, JsonObject argsNode, string argsJson, CancellationToken ct)
+    {
         using var scope = scopes.CreateScope();
         var sp = scope.ServiceProvider;
         var sig = await sp.GetRequiredService<ISignatureRepository>().FindByIdAsync(run.SignatureId, run.OwnerId, ct);
@@ -182,14 +198,11 @@ public sealed class ValidationToolbox(
         if (restarted) Write(run, "reconnected", new { message = "The connection to the browser tab was lost; Mazda reconnected." });
 
         var underTest = fn.Id == call.FunctionId;
-        await call.Gate.WaitAsync(ct);
-        try
         {
-            if (call.IsOver) return new ToolReply("This turn is over. Stop now.", true);
             var before = call.Last;
             // The harness drives the same tab: it must be in front, or Chrome draws nothing and its waits crawl.
             // A page that does not answer would only make the run fail slowly, and wrongly blame the function.
-            var front = await driver.SendAsync(new DriverCommand("front"), ct);
+            var front = await LiveValidation.FrontAsync(driver, ct);
             if (!front.Ok)
             {
                 call.TabProblem ??= front.Error ?? "The tab did not answer.";
@@ -205,7 +218,7 @@ public sealed class ValidationToolbox(
             }
             catch (HarnessException ex)
             {
-                if (underTest) { Interlocked.Increment(ref call.Runs); call.LastRunPassed = false; }
+                if (underTest) { Interlocked.Increment(ref call.Runs); call.LastRunPassed = false; call.PassingArgs.Clear(); }
                 Write(run, "function-run", new { function = fn.Name, args = Clip(argsJson, 300), ok = false, underTest, error = Clip(ex.Message, 300) });
                 return new ToolReply($"{fn.Name} could not be run at all: {Clip(ExceptionMessage.Describe(ex), 2_000)}", true);
             }
@@ -216,7 +229,9 @@ public sealed class ValidationToolbox(
             {
                 Interlocked.Increment(ref call.Runs);
                 call.LastRunPassed = outcome.Ok;
+                // Passing runs must follow one another: a body that fails for some valid arguments does not work.
                 if (outcome.Ok) call.PassingArgs.Add(Canonical(argsNode));
+                else call.PassingArgs.Clear();
             }
             Write(run, "function-run", new
             {
@@ -227,7 +242,6 @@ public sealed class ValidationToolbox(
             });
             return new ToolReply(RunText(fn, argsJson, outcome, before, after.Snapshot, underTest ? call : null), !outcome.Ok);
         }
-        finally { call.Gate.Release(); }
     }
 
     private static string RunText(SignatureFunction fn, string argsJson, FunctionTestOutcome o, PageSnapshot? before, PageSnapshot? after, LiveValidationCall? call)
@@ -306,6 +320,18 @@ public sealed class ValidationToolbox(
     }
 
     // ── report ───────────────────────────────────────────────────────
+
+    private async Task<ToolReply> ReportAsync(LiveValidation run, LiveValidationCall call, JsonObject args, CancellationToken ct)
+    {
+        // Under the gate: a run still going could change what the verdict rests on.
+        await call.Gate.WaitAsync(ct);
+        try
+        {
+            if (call.IsOver) return new ToolReply("This turn is over. Stop now.", true);
+            return Report(run, call, args);
+        }
+        finally { call.Gate.Release(); }
+    }
 
     private ToolReply Report(LiveValidation run, LiveValidationCall call, JsonObject args)
     {

@@ -59,6 +59,15 @@ public sealed class LiveValidationCall
     /// <summary>One browser command or function run at a time: refs and snapshots only make sense in order.</summary>
     public SemaphoreSlim Gate { get; } = new(1, 1);
     public bool IsOver => Finished.Task.IsCompleted;
+    /// <summary>Cancelled when the turn ends: a tool still running for it (a slow function run) stops then.</summary>
+    public CancellationTokenSource TurnCts { get; } = new();
+
+    /// <summary>Ends the turn: no tool acts for it any more, and those in flight are cancelled.</summary>
+    public void EndTurn()
+    {
+        Finished.TrySetResult(false);
+        try { TurnCts.Cancel(); } catch (ObjectDisposedException) { }
+    }
 
     /// <summary>Line-ending and trailing-whitespace differences are not changes.</summary>
     public static bool SameBody(string a, string b) => Normalize(a) == Normalize(b);
@@ -129,6 +138,22 @@ public sealed class LiveValidation
         }
         finally { _driverGate.Release(); }
     }
+    /// <summary>
+    /// Brings the app's tab to the front and checks that its page answers. A
+    /// page can be busy for a few seconds (a heavy reload) without being stuck,
+    /// so a page that does not answer is asked again before it counts as frozen.
+    /// </summary>
+    public static async Task<DriverResult> FrontAsync(IBrowserDriver driver, CancellationToken ct, int tries = 3, int pauseMs = 2_000)
+    {
+        var answer = await driver.SendAsync(new DriverCommand("front"), ct);
+        for (var i = 1; i < tries && !answer.Ok && driver.IsAlive; i++)
+        {
+            await Task.Delay(pauseMs, ct);
+            answer = await driver.SendAsync(new DriverCommand("front"), ct);
+        }
+        return answer;
+    }
+
     public CdpTarget? Target { get; set; }
     /// <summary>The run's trace: function runs made from tool calls are added to it.</summary>
     public TraceRecorder? Trace { get; set; }
@@ -147,6 +172,22 @@ public sealed class LiveValidation
 public sealed class ValidationLive
 {
     private readonly ConcurrentDictionary<Guid, LiveValidation> _runs = new();
+    /// <summary>Owners whose start request is between its checks and the run's registration.</summary>
+    private readonly ConcurrentDictionary<Guid, byte> _starting = new();
+
+    /// <summary>
+    /// Holds the owner's one slot while a start request checks and saves, so two
+    /// requests at once cannot both start a run on the same tab. False when the
+    /// owner has a run going or another start under way.
+    /// </summary>
+    public bool TryReserve(Guid ownerId)
+    {
+        if (IsLiveForOwner(ownerId) || !_starting.TryAdd(ownerId, 0)) return false;
+        if (_runs.Values.Any(r => r.OwnerId == ownerId)) { _starting.TryRemove(ownerId, out _); return false; }
+        return true;
+    }
+
+    public void Unreserve(Guid ownerId) => _starting.TryRemove(ownerId, out _);
 
     public LiveValidation Begin(Guid runId, Guid ownerId, Guid signatureId, IReadOnlyList<string> allowedOrigins)
     {
@@ -160,8 +201,8 @@ public sealed class ValidationLive
 
     public bool IsLive(Guid runId) => _runs.ContainsKey(runId);
 
-    /// <summary>The owner has a validation going in this process.</summary>
-    public bool IsLiveForOwner(Guid ownerId) => _runs.Values.Any(r => r.OwnerId == ownerId);
+    /// <summary>The owner has a validation going in this process, or one starting.</summary>
+    public bool IsLiveForOwner(Guid ownerId) => _starting.ContainsKey(ownerId) || _runs.Values.Any(r => r.OwnerId == ownerId);
 
     public void End(Guid runId)
     {

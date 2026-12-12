@@ -79,7 +79,8 @@ public sealed class ValidationEngine(
            the function takes arguments, the two runs must use different valid
            arguments (another row, another option, another text), and both must have
            their own right effect. That shows it follows its arguments and does not
-           only work once.
+           only work once. A run of the current body that throws starts the count
+           again from zero: the passing runs must come one after another.
         6. Call report. works: it did its job as it was. fixed: it does after your
            change. broken: you could not make it work (say what is wrong). skipped: it
            cannot be tested here, for example its precondition cannot be reached (say
@@ -233,7 +234,8 @@ public sealed class ValidationEngine(
                         if (look.Snapshot is { } now) _last = now;
                     }
                     // A frozen page fails every function the same way, and none of them is at fault.
-                    var answer = await driver.SendAsync(new DriverCommand("front"), ct);
+                    // A busy moment is not frozen: FrontAsync asks again before giving up.
+                    var answer = await LiveValidation.FrontAsync(driver, ct);
                     if (!answer.Ok) throw new AbortRun(answer.Error ?? "The app's tab does not answer.");
                     await KeepOnAppAsync(driver, run, origins, ct);
 
@@ -340,8 +342,8 @@ public sealed class ValidationEngine(
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { stopped = true; }
         finally
         {
-            // No tool may act for this call any more.
-            call.Finished.TrySetResult(false);
+            // No tool may act for this call any more, and one still running is cancelled.
+            call.EndTurn();
             live.EndCall(liveRun);
             if (call.Last is not null) _last = call.Last;
             // From the ledger, not the bridge: Codex reports no cost, and the ledger estimates one from the tokens.
@@ -349,14 +351,24 @@ public sealed class ValidationEngine(
             catch { /* the cost is a nicety */ }
         }
 
-        // The safety net: a changed body stays only when it was reported fixed (two passing runs).
+        // Wait for a tool still in flight (cancelled above) to let go: until then it could still save a body,
+        // and the next function's agent must not share the tab with it.
+        var drained = await call.Gate.WaitAsync(GateWait);
+        string? revertNote = null;
         var report = call.Report;
         var (verdict, keep) = Outcome(call, stopped);
-        string? revertNote = null;
-        if (call.Changed && !keep)
+        try
         {
-            revertNote = await RevertAsync(run, call) ? " Mazda put the body back to how it was." : " Mazda could not put the body back; check it.";
+            // The safety net: a changed body stays only when it was reported fixed (two passing runs in a row).
+            if (!keep)
+                revertNote = await RevertAsync(run, call, drained) switch
+                {
+                    true => " Mazda put the body back to how it was.",
+                    false => " Mazda could not put the body back; check it.",
+                    null => null,
+                };
         }
+        finally { if (drained) call.Gate.Release(); }
 
         var problem = verdict == FunctionVerdict.NotReached && call.TabProblem is { } tab
             ? "The tab could not be used: " + tab + (report?.Problem is { Length: > 0 } p ? " The agent's note: " + p : "")
@@ -389,29 +401,34 @@ public sealed class ValidationEngine(
         return (report.Verdict, report.Verdict == FunctionVerdict.Fixed);
     }
 
-    /// <summary>Puts the body from before this call back, and drops its revision row.</summary>
-    private async Task<bool> RevertAsync(ValidationRun run, LiveValidationCall call)
+    /// <summary>
+    /// Puts the body from before this call back, and drops its revision row.
+    /// Reads the saved body rather than trusting the call's state: an update
+    /// cancelled at the end of the turn may have saved its body anyway. Null
+    /// when the saved body is the original already; false when it could not be
+    /// put back, including when a tool still held the gate (it could save after us).
+    /// </summary>
+    private async Task<bool?> RevertAsync(ValidationRun run, LiveValidationCall call, bool gateHeld)
     {
-        // A tool call still in flight (update_body) must finish first, or it would win.
-        var gate = await call.Gate.WaitAsync(GateWait);
         try
         {
             using var scope = scopes.CreateScope();
             var sp = scope.ServiceProvider;
             var sig = await sp.GetRequiredService<ISignatureRepository>().FindByIdAsync(run.SignatureId, run.OwnerId, CancellationToken.None);
             var fn = sig?.Functions.FirstOrDefault(f => f.Id == call.FunctionId);
-            if (fn is null) return false;
-            fn.UpdateBody(call.OriginalBody);
+            if (fn is null) return call.Changed ? false : null;
             var history = sp.GetRequiredService<IFunctionBodyHistory>();
-            if (await history.LatestRevisionAsync(fn.Id, run.Id, CancellationToken.None) is { } rev && LiveValidationCall.SameBody(rev.Body, call.OriginalBody))
-                await history.RemoveRevisionAsync(rev, CancellationToken.None);
+            var rev = await history.LatestRevisionAsync(fn.Id, run.Id, CancellationToken.None) is { } r && LiveValidationCall.SameBody(r.Body, call.OriginalBody) ? r : null;
+            if (LiveValidationCall.SameBody(fn.Body, call.OriginalBody) && rev is null && !call.Changed) return null;
+            if (!gateHeld) return false;
+            fn.UpdateBody(call.OriginalBody);
+            if (rev is not null) await history.RemoveRevisionAsync(rev, CancellationToken.None);
             await sp.GetRequiredService<IUnitOfWork>().SaveChangesAsync(CancellationToken.None);
             call.CurrentBody = call.OriginalBody;
             Write("body-reverted", new { function = call.FunctionName });
             return true;
         }
         catch { return false; }
-        finally { if (gate) call.Gate.Release(); }
     }
 
     /// <summary>Whether a parameter schema declares any property.</summary>

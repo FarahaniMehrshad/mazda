@@ -115,8 +115,15 @@ public class StartValidationHandler(
                 ? "This signature has no functions yet. Generate the catalogue on the Functions step first."
                 : "None of the chosen functions is in this signature's catalogue."));
 
-        if (live.IsLiveForOwner(owner))
+        // Held from here until the run is registered (or the start is refused), so two starts at once cannot both pass.
+        if (!live.TryReserve(owner))
             return Result.Failure<ValidationRunDto>(Error.Conflict("A validation is already going. Stop it first."));
+        try { return await StartReservedAsync(cmd, owner, sig, chosen, ct); }
+        finally { live.Unreserve(owner); }
+    }
+
+    private async Task<Result<ValidationRunDto>> StartReservedAsync(StartValidationCommand cmd, Guid owner, Signature sig, List<SignatureFunction> chosen, CancellationToken ct)
+    {
         if (await autoLearn.FindLiveForOwnerAsync(owner, ct) is { Status: Domain.Modules.AutoLearn.AutoLearnStatus.Running } going && autoLearnLive.IsLive(going.Id))
             return Result.Failure<ValidationRunDto>(Error.Conflict("Mazda is learning this tab automatically. Stop that run first."));
         if (await RecordingStarter.ActiveConflictAsync(recordings, host, owner, ct) is { } busy)
@@ -275,6 +282,11 @@ public class RevertValidationFixHandler(
         var sig = await signatures.FindByIdAsync(run.SignatureId, me.UserId.Value, ct);
         var fn = sig?.Functions.FirstOrDefault(f => f.Id == row.FunctionId);
         if (fn is null) return Result.Failure<ValidationRunDto>(Error.NotFound("Function"));
+        // Only this run's fix may be undone: a later edit (by hand, or another validation's fix) would be lost.
+        if (row.BodyAfter is { Length: > 0 } fixedBody && !LiveValidationCall.SameBody(fn.Body, fixedBody))
+            return Result.Failure<ValidationRunDto>(Error.Conflict(
+                $"{row.Name} has changed since this validation fixed it (edited by hand or fixed again later). " +
+                "Undoing this fix would throw that change away; edit the function instead."));
         var revision = await history.LatestRevisionAsync(fn.Id, run.Id, ct);
         fn.UpdateBody(revision?.Body ?? row.BodyBefore);
         if (revision is not null) await history.RemoveRevisionAsync(revision, ct);

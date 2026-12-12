@@ -44,9 +44,12 @@ public class ValidationTests
             Array.Empty<SnapshotElement>(), Array.Empty<string>(), Array.Empty<string>(), "", 0);
         /// <summary>When set, every command fails with it (the page does not answer).</summary>
         public string? Frozen;
+        /// <summary>How many front checks fail before the page answers again (a busy moment).</summary>
+        public int BusyFronts;
         public Task<DriverResult> SendAsync(DriverCommand command, CancellationToken ct = default)
         {
             Ops.Add(command.Op);
+            if (command.Op == "front" && BusyFronts > 0) { BusyFronts--; return Task.FromResult(DriverResult.Fail("busy")); }
             return Task.FromResult(Frozen is { } why ? DriverResult.Fail(why) : new DriverResult(true, Page, null, null));
         }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
@@ -57,11 +60,16 @@ public class ValidationTests
         /// <summary>Whether the next run passes.</summary>
         public bool Pass = true;
         public readonly List<(string Name, string Args)> Calls = new();
-        public Task<FunctionTestOutcome> TestAsync(Signature signature, IReadOnlyList<Signature>? dependencies, string name, string argsJson,
+        /// <summary>When set, a run never ends by itself: it waits until it is cancelled.</summary>
+        public bool Hang;
+        public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<FunctionTestOutcome> TestAsync(Signature signature, IReadOnlyList<Signature>? dependencies, string name, string argsJson,
             CdpTarget target, CancellationToken ct = default)
         {
             Calls.Add((name, argsJson));
-            return Task.FromResult(Pass
+            Started.TrySetResult();
+            if (Hang) await Task.Delay(Timeout.Infinite, ct);
+            return (Pass
                 ? new FunctionTestOutcome(true, name == "GetTasks" ? "[\"a\"]" : null, null, null, null, 12, "https://app.example.com/todos", "Todos", "")
                 : new FunctionTestOutcome(false, null, "RuntimeError", "locator.click: Timeout 5000ms exceeded.", "", 5000, "https://app.example.com/todos", "Todos", "log"));
         }
@@ -75,7 +83,7 @@ public class ValidationTests
     }
 
     private sealed record Kit(ValidationToolbox Box, ValidationLive Live, LiveValidation Run, LiveValidationCall Call, string Token,
-        FakeTester Tester, SignatureFunction Fn, List<FunctionBodyRevision> History)
+        FakeTester Tester, SignatureFunction Fn, List<FunctionBodyRevision> History, int[] Lookups)
     {
         public Task<ToolReply> Tool(string name, JsonObject? args = null) => Box.CallAsync(Run.RunId, Token, name, args);
         public Task<ToolReply> RunFn(JsonObject? args = null, string? name = null)
@@ -99,10 +107,11 @@ public class ValidationTests
         var fn = state ? tasks : delete;
 
         var history = new List<FunctionBodyRevision>();
+        var lookups = new int[1];
         var services = new ServiceCollection();
         services.AddScoped(_ => Fake.Of<ISignatureRepository>((m, a) => m.Name switch
         {
-            nameof(ISignatureRepository.FindByIdAsync) => Task.FromResult<Signature?>(sig),
+            nameof(ISignatureRepository.FindByIdAsync) => Interlocked.Increment(ref lookups[0]) > 0 ? Task.FromResult<Signature?>(sig) : null,
             _ => throw new NotSupportedException(m.Name),
         }));
         services.AddScoped(_ => Fake.Of<IFunctionBodyHistory>((m, a) => m.Name switch
@@ -124,7 +133,7 @@ public class ValidationTests
         run.Target = new CdpTarget(9222, "tab-1");
         var (token, call) = live.BeginCall(run, fn, ValidationEngine.TakesArgs(fn.ParametersJsonSchema), Guid.NewGuid());
         var tester = new FakeTester();
-        return new Kit(new ValidationToolbox(live, feed, tester, new FakeLint(), scopes), live, run, call, token, tester, fn, history);
+        return new Kit(new ValidationToolbox(live, feed, tester, new FakeLint(), scopes), live, run, call, token, tester, fn, history, lookups);
     }
 
     private static Task Add(List<FunctionBodyRevision> h, FunctionBodyRevision r) { h.Add(r); return Task.CompletedTask; }
@@ -206,6 +215,125 @@ public class ValidationTests
         Assert.Contains("threw", failed.Text);
         Assert.Contains("Timeout 5000ms", failed.Text);
         Assert.Contains("last run of DeleteTask threw", (await kit.Report("works")).Text);
+    }
+
+    [Fact]
+    public async Task A_failed_run_in_between_starts_the_count_again()
+    {
+        var kit = Toolbox();
+        await kit.RunFn(Index(0));
+        kit.Tester.Pass = false;
+        await kit.RunFn(Index(1));
+        kit.Tester.Pass = true;
+        await kit.RunFn(Index(2));
+        // pass, fail, pass: only the last pass counts.
+        var refused = await kit.Report("works");
+        Assert.True(refused.IsError);
+        Assert.Contains("Only 1 passing run", refused.Text);
+        await kit.RunFn(Index(3));
+        Assert.False((await kit.Report("works")).IsError);
+    }
+
+    [Fact]
+    public async Task A_run_reads_the_body_only_once_it_holds_the_gate()
+    {
+        var kit = Toolbox();
+        await kit.Call.Gate.WaitAsync();
+        var run = kit.RunFn(Index(0));
+        await Task.Delay(150);
+        // An update_body holding the gate may still change the body: nothing is read or run before it lets go.
+        Assert.Equal(0, kit.Lookups[0]);
+        Assert.Empty(kit.Tester.Calls);
+        kit.Call.Gate.Release();
+        Assert.False((await run).IsError);
+        Assert.Equal(1, kit.Lookups[0]);
+    }
+
+    [Fact]
+    public async Task A_report_waits_for_a_run_still_going()
+    {
+        var kit = Toolbox();
+        await kit.RunFn(Index(0));
+        await kit.RunFn(Index(1));
+        await kit.Call.Gate.WaitAsync();
+        var report = kit.Report("works");
+        await Task.Delay(150);
+        Assert.False(report.IsCompleted);
+        Assert.Null(kit.Call.Report);
+        kit.Call.Gate.Release();
+        Assert.False((await report).IsError);
+    }
+
+    [Fact]
+    public async Task A_run_still_going_stops_when_the_turn_ends()
+    {
+        var kit = Toolbox();
+        kit.Tester.Hang = true;
+        var run = kit.RunFn(Index(0));
+        await kit.Tester.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        kit.Call.EndTurn();
+        var reply = await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(reply.IsError);
+        Assert.Contains("turn is over", reply.Text);
+        // The gate is free again, so the engine can go on to the next function.
+        Assert.True(await kit.Call.Gate.WaitAsync(0));
+    }
+
+    [Fact]
+    public async Task A_busy_moment_is_asked_again_before_the_page_counts_as_frozen()
+    {
+        var busy = new FakeDriver { BusyFronts = 2 };
+        Assert.True((await LiveValidation.FrontAsync(busy, CancellationToken.None, tries: 3, pauseMs: 5)).Ok);
+        var stuck = new FakeDriver { BusyFronts = 3 };
+        Assert.False((await LiveValidation.FrontAsync(stuck, CancellationToken.None, tries: 3, pauseMs: 5)).Ok);
+        Assert.Equal(3, stuck.Ops.Count(o => o == "front"));
+    }
+
+    [Fact]
+    public void One_start_at_a_time_per_owner()
+    {
+        var live = new ValidationLive();
+        var owner = Guid.NewGuid();
+        Assert.True(live.TryReserve(owner));
+        Assert.False(live.TryReserve(owner));
+        Assert.True(live.IsLiveForOwner(owner));
+        Assert.True(live.TryReserve(Guid.NewGuid()));
+        live.Unreserve(owner);
+        Assert.False(live.IsLiveForOwner(owner));
+        // A registered run holds the slot too.
+        live.Begin(Guid.NewGuid(), owner, Guid.NewGuid(), Origins);
+        Assert.False(live.TryReserve(owner));
+    }
+
+    [Fact]
+    public async Task Undo_refuses_when_the_function_changed_after_the_fix()
+    {
+        var owner = Guid.NewGuid();
+        var sig = Signature.Create(owner, "todos", null, "list");
+        var fn = SignatureFunction.Create("DeleteTask", FunctionKind.Action, "d", "{}", "{}", "edited later", 0);
+        sig.AddFunction(fn);
+        var run = ValidationRun.Start(owner, sig.Id, "https://app.example.com", "[]", null);
+        var row = FunctionValidation.Create(run.Id, fn.Id, fn.Name, "action", 0);
+        row.Finish(FunctionVerdict.Fixed, "fixed", null, 2, 2, "old body", "fixed body");
+        var handler = new RevertValidationFixHandler(
+            Fake.Of<IValidationRepository>((m, _) => m.Name switch
+            {
+                nameof(IValidationRepository.FindAsync) => Task.FromResult<ValidationRun?>(run),
+                nameof(IValidationRepository.ListFunctionsAsync) => Task.FromResult<IReadOnlyList<FunctionValidation>>(new[] { row }),
+                _ => throw new NotSupportedException(m.Name),
+            }),
+            Fake.Of<ISignatureRepository>((m, _) => m.Name == nameof(ISignatureRepository.FindByIdAsync) ? Task.FromResult<Signature?>(sig) : throw new NotSupportedException(m.Name)),
+            Fake.Of<IFunctionBodyHistory>((m, _) => throw new NotSupportedException(m.Name)),
+            new ValidationLive(),
+            Fake.Of<ICurrentUser>((m, _) => m.Name == "get_UserId" ? owner : throw new NotSupportedException(m.Name)),
+            Fake.Of<IUnitOfWork>((m, _) => throw new NotSupportedException(m.Name)));
+
+        var result = await handler.Handle(new RevertValidationFixCommand(run.Id, row.Id), CancellationToken.None);
+
+        Assert.True(result.IsFailure);
+        Assert.Contains("has changed since this validation fixed it", result.Error.Message);
+        Assert.Equal("edited later", fn.Body);
+        Assert.False(row.Undone);
     }
 
     [Fact]

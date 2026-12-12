@@ -1242,9 +1242,11 @@ driver. The feed shows a `reconnected` line.
 
 **A frozen page ends the run, and blames no function.** A page whose main thread
 never ends (a script or a layout loop: Chrome shows "Page unresponsive") answers
-nothing, so the driver's visibility check gives up after 5 s and says so. Then
-`run_function` does not run the harness, the engine aborts before the next
-function, and a failed reconnect (Playwright's `connectOverCDP` times out on such
+nothing, so the driver's visibility check gives up after 5 s and says so. A
+busy moment is not frozen: `LiveValidation.FrontAsync` asks three times, 2 s
+apart, before it counts, and `navigate` still goes through (a new document is
+how a stuck page recovers). Then `run_function` does not run the harness, the
+engine aborts before the next function, and a failed reconnect (Playwright's `connectOverCDP` times out on such
 a tab) is reported as "the app's tab stopped responding: reload it". A call whose
 tab failed (`LiveValidationCall.TabProblem`) records a `broken` or `skipped`
 report as `NotReached`; a fix that already passed twice stays. The feed shows a
@@ -1274,16 +1276,26 @@ compared in fixed time, valid only while that call runs.
   `session_id`; later changes keep that row, and going back to the old body
   drops it. A new body starts its passing runs from zero.
 - `report{verdict: works|fixed|broken|skipped, summary, problem?}`. **works** and
-  **fixed** are accepted only after `RequiredPasses` (2) passing runs of the
-  current body, the last run included; when the function takes arguments, two
+  **fixed** are accepted only after `RequiredPasses` (2) passing runs in a row of
+  the current body: a run that throws starts the count from zero; when the function takes arguments, two
   of them must have different arguments (compared with object keys sorted), so
   a function that ignores its argument or works only once does not pass.
   "works" after a change is recorded as `Fixed`. `skipped` needs the problem.
   After the report no tool answers.
+- One tool at a time per turn (`LiveValidationCall.Gate`): `run_function` reads
+  the body only once it holds the gate, and `report` waits for a run still
+  going, so a pass always belongs to the body that is saved. When the turn ends
+  (report, time, stop), `EndTurn` cancels a tool still running and the engine
+  waits for the gate before the safety net, which compares the saved body with
+  the original rather than trusting the call's state; if the gate never comes
+  free, it says it could not put the body back instead of claiming it did.
 
 **Undo.** `POST /api/validations/{id}/revert {resultId}` puts a fixed function's
 old body back (from its history row, else `body_before`) and marks the result
-`undone`. Not while the run is live. `POST /api/validations/{id}/stop` ends the
+`undone`. Not while the run is live, and not when the function has changed
+since the fix (edited by hand, or fixed by a later run): that change would be
+lost. A start reserves the owner's slot before its checks
+(`ValidationLive.TryReserve`), so two starts at once cannot both run on the tab. `POST /api/validations/{id}/stop` ends the
 run: an unconfirmed change is undone; a fix already reported stays.
 
 **Live feed.** `GET /api/validations/{id}/stream` (SSE) carries
@@ -1693,7 +1705,7 @@ ORDER BY "order";
 | **Failure snapshot** | The forensics bundle captured when a step fails: page, DOM, console, network, screenshot. |
 | **Recording** | A session of the user operating the attached tab, captured for learn by watching. |
 | **Episode** | One action and its effects (DOM, network, URL), condensed from a recording's events. |
-| **Validate** | Wizard step 7: an agent runs each function on its own on the live page, checks what it did, and fixes the body; "works" needs two passing runs. |
+| **Validate** | Wizard step 7: an agent runs each function on its own on the live page, checks what it did, and fixes the body; "works" needs two passing runs in a row. |
 | **Trace** | Where the time of a function check, run or validation run went, down to each body line. |
 | **LLM call ledger** | `llm_calls`: every model call with its tokens, cost and what it was for. |
 

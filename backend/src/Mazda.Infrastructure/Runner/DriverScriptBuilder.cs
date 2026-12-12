@@ -444,7 +444,8 @@ internal static class DriverScriptBuilder
             let frontError: string | null = null;
             try { await front(); } catch (e) { frontError = msg(e); }
             if (cmd.op === 'front') { out(frontError ? { n, ok: false, error: frontError } : { n, ok: true }); continue; }
-            if (frontError) { out({ n, ok: false, error: frontError }); continue; }
+            // navigate still goes: loading a new document is how a stuck page recovers.
+            if (frontError && cmd.op !== 'navigate') { out({ n, ok: false, error: frontError }); continue; }
             if (cmd.op === 'screenshot') {
               try { out({ n, ok: true, shot: await shoot(cmd, n) }); }
               catch (e) { out({ n, ok: false, error: msg(e) }); }
