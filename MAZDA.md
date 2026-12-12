@@ -241,7 +241,7 @@ not forks:
 
 | Page | AutoPilot hides | AutoPilot shows instead |
 |---|---|---|
-| Learn | allowed origins (the attached tab's site is used), body capture, the Elements button, the recorder log, episodes, analyze / review / apply, auto-learn's agent log, costs and apply buttons | one status per recording (Learning… / Learned / Couldn't learn + **Try again**), a feed of what the user did, **Build functions** |
+| Learn | allowed origins (the attached tab's site is used), body capture, the Elements button, the recorder log, episodes, analyze / review / apply, auto-learn's agent log, costs and apply buttons | one status per recording (Learning… / Learned / Couldn't learn + **Try again** / Not learned yet + **Learn now**), a feed of what the user did, **Build functions** |
 | Functions | code, schemas, Edit / Test / Add, "state / action" | the name in words (`AddCard` → "Add card"), the description, and the last validation verdict |
 | Validate | origins, the agent's tool-by-tool feed, the body diff, cost | the function being checked (2 of 5, time so far), what Mazda is doing now with a timer ("Looking at the page…", "Trying «Add card»…", "Saving a fix…", "Thinking about the next step… 40 s"), a good-tries meter, the steps so far in plain words, plain verdicts, **Undo fix** |
 | Run | gathered state JSON, step ids and timings, the raw log, the failure snapshot, usage, traces | the plan as plain steps ("Assign chart field — index: 11, role: «محور مبنا»"), **Do it**, what was done |
@@ -254,10 +254,22 @@ end, from a sweep at startup (`ListUnlearnedAutoPilotAsync`: recordings that
 ended while the API was down), and when a signature switches to AutoPilot
 (recordings made in Manual and never applied). It skips a recording that is not
 `Completed` with actions, is already applied, already failed, or belongs to an
-auto-learn section; at most `MaxAtOnce` (2) run at once, and a stored proposal
-is applied without analyzing again. A failure is kept in
-`recording_sessions.learn_error` as a plain reason; `POST
-/api/recordings/{id}/learn` clears it and tries again. An auto-learn run of an
+auto-learn section, or has no episodes. At most `MaxAtOnce` (2) run at once.
+A stored proposal is applied without analyzing again.
+
+Every apply (`RecordingApply.ApplyAsync`) holds the signature's lock
+(`SignatureLocks`) from reading its elements to writing them back. Applying
+replaces every element row, so two applies at once would each start from the
+same elements and the last to commit would drop what the other added.
+
+A failure is kept in `recording_sessions.learn_error` as a plain reason.
+`POST /api/recordings/{id}/learn` clears it and tries again from a new
+analysis, because the stored one may be what failed.
+
+The recordings list says whether each one is being learned from now
+(`RecordingDto.Learning`). A recording that should be learned from but is not
+being learned shows "Not learned yet" with **Learn now**, the same endpoint
+keeping its analysis, instead of an endless "Learning…". An auto-learn run of an
 AutoPilot signature applies its analyzed sections at the end
 (`AutoLearnApply.ApplyAsync`, the same code as its Apply button) and writes an
 `applied` feed line. **Build functions** calls the catalogue generator; once

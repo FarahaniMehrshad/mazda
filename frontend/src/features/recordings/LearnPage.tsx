@@ -759,9 +759,10 @@ function RecordingList({
 const LEARN_PILL: Record<ReturnType<typeof learnState>, { tone: "ok" | "warn" | "err" | "neutral" | "info"; text: string }> = {
   recording: { tone: "warn", text: "Recording…" },
   learning: { tone: "info", text: "Learning…" },
+  waiting: { tone: "neutral", text: "Not learned yet" },
   learned: { tone: "ok", text: "Learned" },
   failed: { tone: "err", text: "Couldn't learn" },
-  empty: { tone: "neutral", text: "Nothing done in it" },
+  empty: { tone: "neutral", text: "Nothing to learn from" },
   unfinished: { tone: "neutral", text: "Not used" },
 };
 
@@ -837,9 +838,9 @@ function PlainRecordingList({
             )}
             {state !== "recording" && (
               <div style={{ marginTop: 10, display: "flex", gap: 10, justifyContent: "flex-end" }}>
-                {state === "failed" && (
+                {(state === "failed" || state === "waiting") && (
                   <BtnGhost onClick={() => onRetry(r)} disabled={retry.isPending}>
-                    Try again
+                    {state === "failed" ? "Try again" : "Learn now"}
                   </BtnGhost>
                 )}
                 <BtnGhost onClick={() => onDelete(r)}>Delete</BtnGhost>

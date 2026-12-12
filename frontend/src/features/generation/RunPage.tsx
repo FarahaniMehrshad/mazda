@@ -89,6 +89,8 @@ export function RunPage() {
     if (!sigId) return;
     setErr(null);
     setStoppedNote(null);
+    // A stop belongs to one planning: forget the last one's, or this Stop starts out as "Stopping…".
+    stopPlan.reset();
     try {
       const created = await plan.mutateAsync({ signatureId: sigId, prompt });
       if (created.status === "Stopped") {
@@ -131,6 +133,8 @@ export function RunPage() {
   const onExecute = async () => {
     if (!runId) return;
     setErr(null);
+    // A stopped run can run again; its new execution has not been stopped.
+    setStoppingRun(null);
     try {
       await execute.mutateAsync(runId);
     } catch (e) {

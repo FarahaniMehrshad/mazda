@@ -175,6 +175,66 @@ public class AutoPilotTests
     }
 
     [Fact]
+    public async Task Two_applies_to_one_signature_take_turns()
+    {
+        // Applying rewrites every element of the signature: two at once would drop one's work.
+        var sig = Sig(SignatureModes.AutoPilot);
+        var rec = Completed(sig);
+        rec.SetProposal(Proposal());
+        var kit = Learner(sig, rec);
+
+        Task<bool> learning;
+        using (await Mazda.Application.Common.SignatureLocks.AcquireAsync(sig.Id))
+        {
+            learning = kit.Learning.LearnAsync(rec.Id, CancellationToken.None);
+            await Task.Delay(200);
+            Assert.False(learning.IsCompleted);   // waits for the other writer
+            Assert.Empty(kit.Replaced);
+        }
+
+        Assert.True(await learning.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Single(kit.Replaced);
+    }
+
+    private static RetryLearnRecordingHandler Retry(Signature sig, RecordingSession rec) => new(
+        Fake.Of<IRecordingRepository>((m, a) => Task.FromResult<RecordingSession?>(rec)),
+        Fake.Of<ISignatureRepository>((m, a) => Task.FromResult<Signature?>(sig)),
+        // No services: the background learning it starts ends at once, touching nothing.
+        new AutoPilotLearning(new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>()),
+        Fake.Of<ICurrentUser>((m, _) => m.Name == "get_UserId" ? sig.OwnerId : null),
+        Fake.Of<IUnitOfWork>((m, _) => Task.FromResult(1)));
+
+    [Fact]
+    public async Task Trying_again_after_a_failure_analyzes_from_scratch()
+    {
+        var sig = Sig(SignatureModes.AutoPilot);
+        var rec = Completed(sig);
+        rec.SetProposal("{ not json");
+        rec.SetLearnError("What Mazda learned from this recording could not be read.");
+
+        var result = await Retry(sig, rec).Handle(new RetryLearnRecordingCommand(rec.Id), CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.True(result.Value.Learning);
+        Assert.Equal("", rec.LearnError);
+        Assert.Equal("", rec.ProposalJson);   // the stored analysis may be what failed
+    }
+
+    [Fact]
+    public async Task Learning_now_a_recording_that_only_waited_keeps_its_analysis()
+    {
+        var sig = Sig(SignatureModes.AutoPilot);
+        var rec = Completed(sig);
+        var proposal = Proposal();
+        rec.SetProposal(proposal);
+
+        var result = await Retry(sig, rec).Handle(new RetryLearnRecordingCommand(rec.Id), CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(proposal, rec.ProposalJson);
+    }
+
+    [Fact]
     public void Applying_clears_an_earlier_learn_error()
     {
         var sig = Sig(SignatureModes.AutoPilot);

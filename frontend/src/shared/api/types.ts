@@ -437,6 +437,8 @@ export interface RecordingDto {
   autoLearnSectionId?: string | null;
   /** AutoPilot: why learning from it by itself did not work; empty otherwise. */
   learnError?: string;
+  /** AutoPilot: Mazda is learning from it right now. */
+  learning?: boolean;
 }
 
 export interface RecordingEpisodesDto {

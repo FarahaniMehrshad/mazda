@@ -290,10 +290,11 @@ function FunctionRow({
   onTest: () => void;
   plain?: boolean;
 }) {
-  if (plain) return <PlainFunctionRow fn={fn} onDelete={onDelete} />;
   // Extract parameter names + types from the schema for a one-line preview
   // — spares the user from opening the editor to see the signature.
+  // Before the plain return: hooks must run the same way whether or not the row is plain.
   const paramList = useMemo(() => extractParamPreview(fn.parametersJsonSchema), [fn.parametersJsonSchema]);
+  if (plain) return <PlainFunctionRow fn={fn} onDelete={onDelete} />;
   return (
     <div
       style={{

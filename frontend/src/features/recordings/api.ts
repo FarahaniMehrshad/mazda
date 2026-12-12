@@ -58,7 +58,7 @@ export function useRecordings(sigId: string | undefined, opts?: { pollWhileLearn
     queryFn: () => recordingsApi.list(sigId!),
     enabled: !!sigId,
     refetchInterval: (q) =>
-      opts?.pollWhileLearning && (q.state.data ?? []).some((r) => learnState(r) === "learning") ? 3000 : false,
+      opts?.pollWhileLearning && (q.state.data ?? []).some(shouldPoll) ? 3000 : false,
   });
 }
 
@@ -137,7 +137,7 @@ export function useRetryLearn(sigId: string | undefined) {
 }
 
 /** Where an AutoPilot recording stands, in plain words. */
-export type LearnState = "recording" | "learning" | "learned" | "failed" | "empty" | "unfinished";
+export type LearnState = "recording" | "learning" | "waiting" | "learned" | "failed" | "empty" | "unfinished";
 
 export function learnState(r: RecordingDto): LearnState {
   if (r.status === "Recording" || r.status === "Stopping") return "recording";
@@ -146,6 +146,18 @@ export function learnState(r: RecordingDto): LearnState {
   if (r.learnError) return "failed";
   // A "learn automatically" section is applied by its run, not one by one.
   if (r.autoLearnSectionId) return "unfinished";
-  if (r.actionCount === 0) return "empty";
-  return "learning";
+  // As AutoPilotLearning.NeedsLearning: no actions or no steps built from them, nothing to learn.
+  if (r.actionCount === 0 || !r.hasEpisodes) return "empty";
+  // The server says whether it is learning now; otherwise it waits (it just ended, or
+  // learning stopped without a reason saved) and the author can start it.
+  return r.learning ? "learning" : "waiting";
+}
+
+/** A recording that ended this recently and waits is about to be learned from: keep checking. */
+const JUST_ENDED_MS = 2 * 60_000;
+
+function shouldPoll(r: RecordingDto): boolean {
+  const s = learnState(r);
+  if (s === "learning") return true;
+  return s === "waiting" && !!r.endedAt && Date.now() - Date.parse(r.endedAt) < JUST_ENDED_MS;
 }

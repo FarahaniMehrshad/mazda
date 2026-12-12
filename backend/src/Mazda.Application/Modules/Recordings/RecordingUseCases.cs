@@ -41,7 +41,9 @@ public record RecordingDto(
     /// The "learn automatically" task this recording watched; null when the user recorded it.
     Guid? AutoLearnSectionId = null,
     /// AutoPilot: why learning from it by itself did not work; empty otherwise.
-    string LearnError = "");
+    string LearnError = "",
+    /// AutoPilot: Mazda is learning from it right now (or it waits for a free slot).
+    bool Learning = false);
 
 public record RecordingEventDto(int Seq, long TMs, string Kind, string? ActionId, string PayloadJson);
 
@@ -303,14 +305,15 @@ public class GetRecordingHandler(IRecordingRepository recordings, ICurrentUser m
 
 public record ListRecordingsQuery(Guid SignatureId) : IRequest<Result<IReadOnlyList<RecordingDto>>>;
 
-public class ListRecordingsHandler(IRecordingRepository recordings, ICurrentUser me)
+public class ListRecordingsHandler(IRecordingRepository recordings, ICurrentUser me, AutoPilotLearning learning)
     : IRequestHandler<ListRecordingsQuery, Result<IReadOnlyList<RecordingDto>>>
 {
     public async Task<Result<IReadOnlyList<RecordingDto>>> Handle(ListRecordingsQuery q, CancellationToken ct)
     {
         if (me.UserId is null) return Result.Failure<IReadOnlyList<RecordingDto>>(Error.Validation("Not authenticated."));
         var list = await recordings.ListBySignatureAsync(q.SignatureId, me.UserId.Value, ct);
-        return Result.Success<IReadOnlyList<RecordingDto>>(list.Select(r => r.ToDto()).ToList());
+        return Result.Success<IReadOnlyList<RecordingDto>>(
+            list.Select(r => r.ToDto() with { Learning = learning.IsLearning(r.Id) }).ToList());
     }
 }
 
@@ -409,14 +412,18 @@ public class RetryLearnRecordingHandler(IRecordingRepository recordings, ISignat
         var sig = await signatures.FindByIdAsync(r.SignatureId, me.UserId.Value, ct);
         if (sig is null || !sig.IsAutoPilot)
             return Result.Failure<RecordingDto>(Error.Validation("Only an AutoPilot signature learns from its recordings by itself."));
+        var failed = !string.IsNullOrEmpty(r.LearnError);
         r.SetLearnError(null);
         if (!AutoPilotLearning.NeedsLearning(r))
             return Result.Failure<RecordingDto>(Error.Validation(r.AppliedAt is not null
                 ? "Mazda has already learned from this recording."
                 : "This recording has nothing to learn from: it did not finish, or you did nothing in it."));
+        // After a failure, start over from the analysis: the stored one may be what failed
+        // (unreadable, or refused when applied). A recording that only waited keeps it.
+        if (failed) r.SetProposal("");
         await uow.SaveChangesAsync(ct);
         learning.Learn(r.Id);
-        return Result.Success(r.ToDto());
+        return Result.Success(r.ToDto() with { Learning = true });
     }
 }
 
@@ -988,6 +995,10 @@ public static class RecordingApply
         try { proposal = JsonSerializer.Deserialize<RecordingAnalysisResult>(r.ProposalJson)!; }
         catch (Exception ex) { return Result.Failure<ApplyRecordingResultDto>(Error.Validation($"Stored proposal is unreadable: {ex.Message}")); }
 
+        // Read, merge and write the elements under the signature's lock: another apply
+        // (AutoPilot learns from two recordings at once) would otherwise start from the
+        // same elements, and the last to commit would drop what the other added.
+        using var writing = await Mazda.Application.Common.SignatureLocks.AcquireAsync(r.SignatureId, ct);
         var sig = await signatures.FindByIdAsync(r.SignatureId, owner, ct);
         if (sig is null) return Result.Failure<ApplyRecordingResultDto>(Error.NotFound("Signature"));
         var hadFunctions = sig.Functions.Count > 0;

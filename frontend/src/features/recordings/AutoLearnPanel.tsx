@@ -165,7 +165,8 @@ function SetupCard({
         minutes,
         focus: focus.trim() || undefined,
         acceptRisk: accepted,
-        allowedOrigins: origins
+        // AutoPilot hides the field: use the attached tab's site as it is now, not as it was when the page opened.
+        allowedOrigins: (plain && attachedOrigin ? attachedOrigin : origins)
           .split(/[\s,]+/)
           .map((s) => s.trim())
           .filter(Boolean),
