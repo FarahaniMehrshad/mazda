@@ -10,7 +10,12 @@ namespace Mazda.Domain.Modules.Generations;
 ///   • Failed     — gather or plan blew up (see <c>FailureReason</c>).
 /// The runtime side is tracked separately in <see cref="ExecutionStatus"/>.
 /// </summary>
-public enum GenerationStatus { Pending, Generating, Ready, Failed }
+/// <summary>
+/// <c>Declined</c>: the planner made no plan, on purpose (the request cannot be
+/// done with the catalogue, or the page does not show what it needs). Not an
+/// error: <see cref="Generation.FailureReason"/> holds the planner's reason.
+/// </summary>
+public enum GenerationStatus { Pending, Generating, Ready, Failed, Declined }
 
 /// <summary>
 /// Lifecycle of the actual browser execution phase. <c>Passed</c> maps to
@@ -163,6 +168,8 @@ public class Generation : Entity
     public void MarkGenerating() { Status = GenerationStatus.Generating; FailureReason = null; Touch(); }
     public void MarkReady(int additionalTokens = 0) { Status = GenerationStatus.Ready; TokensUsed += additionalTokens; Touch(); }
     public void MarkFailed(string reason) { Status = GenerationStatus.Failed; FailureReason = reason; Touch(); }
+    /// <summary>The planner returned no steps: nothing to execute, and nothing went wrong.</summary>
+    public void MarkDeclined(string reason, int additionalTokens = 0) { Status = GenerationStatus.Declined; FailureReason = reason; TokensUsed += additionalTokens; Touch(); }
 
     public void MarkExecutionStarted()
     {

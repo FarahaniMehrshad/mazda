@@ -8,11 +8,10 @@ const KIND: Record<string, string> = {
   "function-check": "function check",
   plan: "gather state + plan",
   execute: "run",
-  roundtrip: "round trip",
-  "roundtrip-plan": "round trip: rebuild the plan",
+  validation: "validate functions",
 };
 
-/** One trace, full page. A round trip still running saves its trace as it goes, so this refreshes. */
+/** One trace, full page. An operation still running saves its trace as it goes, so this refreshes. */
 export function TracePage() {
   const { id } = useParams<{ id: string }>();
   const first = useTrace(id);
@@ -57,7 +56,7 @@ export function TracePage() {
   );
 }
 
-/** Links to the traces about a subject (a function, a generation, a round trip), newest first. */
+/** Links to the traces about a subject (a function, a generation, a validation run), newest first. */
 export function TraceLinks({ subject, refreshKey, max = 4 }: { subject: string | undefined; refreshKey?: unknown; max?: number }) {
   const list = useTraces(subject, refreshKey);
   if (!list.data || list.data.length === 0) return null;

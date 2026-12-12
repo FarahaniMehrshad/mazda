@@ -6,7 +6,7 @@ using Mazda.Domain.Common;
 
 namespace Mazda.Application.Modules.Traces;
 
-// Traces: where the time went in a function check, a gather + plan, a run, a round trip.
+// Traces: where the time went in a function check, a gather + plan, a run, a validation run.
 
 public record TraceViewDto(Guid Id, string Kind, string Label, Guid SubjectId, DateTime CreatedAt, DateTime UpdatedAt,
     TraceDoc Trace, TraceSummary Summary);
@@ -31,7 +31,7 @@ public class GetTraceHandler(ITraceStore store, ICurrentUser me) : IRequestHandl
     }
 }
 
-/// <summary>Traces about one subject (a function, a generation, a round trip), newest first.</summary>
+/// <summary>Traces about one subject (a function, a generation, a validation run), newest first.</summary>
 public record ListTracesQuery(Guid SubjectId) : IRequest<Result<IReadOnlyList<TraceListItem>>>;
 
 public class ListTracesHandler(ITraceStore store, ICurrentUser me) : IRequestHandler<ListTracesQuery, Result<IReadOnlyList<TraceListItem>>>

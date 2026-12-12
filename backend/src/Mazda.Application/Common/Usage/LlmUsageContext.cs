@@ -51,12 +51,13 @@ public sealed class LlmUsageScope
 public static class LlmUsageKinds
 {
     public const string Run = "run";
-    public const string RoundTrip = "roundtrip";
     public const string Catalogue = "catalogue";
     public const string FunctionFix = "function-fix";
     public const string RecordingAnalysis = "recording-analysis";
     /// <summary>"Learn automatically": proposing tasks and the agent that does them.</summary>
     public const string AutoLearn = "autolearn";
+    /// <summary>The agent that runs each function on the page and fixes it ("Validate").</summary>
+    public const string Validation = "validation";
     public const string SignatureAnalysis = "signature-analysis";
     public const string Mcp = "mcp";
     public const string ConnectionTest = "connection-test";

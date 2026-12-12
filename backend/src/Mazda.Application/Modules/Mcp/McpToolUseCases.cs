@@ -232,7 +232,7 @@ public class DeleteMcpToolHandler(
 public record McpInvocationResult(
     Guid GenerationId,
     bool IsError,
-    string Status,         // "Passed" / "FailedTest" / "Errored" / "Failed"
+    string Status,         // "Passed" / "FailedTest" / "Errored" / "Failed" / "Declined" (no plan: nothing was done)
     int? ExitCode,
     string Summary,        // 1-2 line human summary
     string FullLog)        // Full envelope + optional error stack — the transport surfaces this to the agent.
@@ -312,9 +312,9 @@ public class InvokeMcpToolHandler(
             gen.RecordPlan(GenerationMapper.SerializePlan(planResult.Plan));
             if (planResult.Plan.NothingToDo is { } nothing)
             {
-                gen.MarkFailed(nothing);
+                gen.MarkDeclined(nothing, planResult.TokensUsed);
                 await uow.SaveChangesAsync(ct);
-                return Result.Success(new McpInvocationResult(gen.Id, true, "Failed", null, nothing, nothing));
+                return Result.Success(new McpInvocationResult(gen.Id, true, "Declined", null, nothing, nothing));
             }
             gen.MarkReady(planResult.TokensUsed);
             await uow.SaveChangesAsync(ct);

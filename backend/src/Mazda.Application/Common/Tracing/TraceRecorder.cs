@@ -142,6 +142,12 @@ public static class TraceContext
         return r;
     }
 
+    /// <summary>
+    /// Makes an existing trace current for this async flow, so work done in
+    /// another request (an agent's tool call) lands in that trace.
+    /// </summary>
+    public static void Attach(TraceRecorder recorder) => CurrentRecorder.Value = recorder;
+
     /// <summary>A span on the current trace, or a no-op when nothing is traced.</summary>
     public static IDisposable Span(string name, string category = TraceCategory.Operation)
         => Current?.Span(name, category) ?? NoOp.Instance;

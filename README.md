@@ -56,9 +56,9 @@ RUNTIME (per agent request)
 
 **Or let Mazda learn automatically.** You accept responsibility, since Mazda will really use the app (create, edit, delete, submit, accept confirmations), and pick how many minutes it may explore. Claude Code then explores the attached tab on its own, one section at a time: an area of the app and one thing to try there. Each section is its own small recording, split into parts when it grows, and analyzed on its own while exploring goes on. The results come grouped by area; you apply them one by one, per area, or all at once. The agent only gets Mazda's own browser tools, and the only thing Mazda blocks is leaving the app's sites. Use a test account.
 
-**Check the functions against a recording.** A **round trip** replays a recording through the generated functions, compares each step with what you did, and fixes the functions that do something else.
+**Validate each function on the page.** Wizard step 7 hands the functions to an agent one at a time. It gets the page ready, runs the function in the attached tab, checks that it really did its job (an action's effect, a state function's value), and fixes the body when it did not. A function counts as working only after two passing runs of its final body, with different arguments when it takes any. Fixes are saved right away and can be undone one by one.
 
-**See what happened.** A failed run keeps a snapshot of the page at the failing step. Every check, run and round trip has a **trace** that shows where the time went. Every LLM call is recorded with its exact tokens and cost.
+**See what happened.** A failed run keeps a snapshot of the page at the failing step. Every check, run and validation has a **trace** that shows where the time went. Every LLM call is recorded with its exact tokens and cost.
 
 ---
 
@@ -90,7 +90,7 @@ Drop UI source — a file or a folder of HTML, JS, templates, or any text-based 
   <img src="docs/screenshots/04-upload.png" alt="New signature upload wizard" width="100%" />
 </p>
 
-The rest of the wizard (interactable → informational → relationships → flows → functions → run) is the 7-step pipeline described below.
+The rest of the wizard (interactable → informational → relationships → flows → functions → validate → run) is the 8-step pipeline described below.
 
 ### Wizard walkthrough: `ManageDataStructureColumnMapping`
 
@@ -179,10 +179,10 @@ TopBar panel: pick the Chrome tab Mazda should drive. Gather, function tests, an
 These pages have no screenshots yet:
 
 - **Learn** (`/signatures/:id/learn`): record yourself using the component in the attached tab, say what you meant to do, and let Mazda analyze the recordings. Review what it understood, then apply the elements and flows it proposes.
-- **Round trip** (`/signatures/:id/roundtrip`): pick a recording, review the plan Mazda rebuilt from it, and confirm. Mazda replays the plan and shows your pictures next to the function's for each step; click a picture to open it bigger. Functions that do something else are fixed and can be undone one by one. You can change the start page and switch on the optional picture judge.
+- **Validate** (`/signatures/:id/validate`, wizard step 7): pick the functions (all by default), add an optional note for the agent, accept responsibility, and start. Each function gets its own short agent call; the page shows what the agent does live, then a verdict per function (works, fixed, broken, skipped, not reached). A fixed function shows its change as a diff, with **Undo fix**. Needs the Claude Code or Codex provider and the bridge.
 - **Run failure snapshot:** when a step fails, the run page shows the page as it was: a screenshot, console, network and DOM.
-- **Trace** (`/traces/:id`): where the time of a function check, run or round trip went, down to each line of a function body, plus the LLM calls with their tokens and cost.
-- **Usage** (`/usage`): every LLM call with its tokens (input, cache read, cache write, output) and cost, per day, per model and per kind of work. Run and round-trip pages show their own calls.
+- **Trace** (`/traces/:id`): where the time of a function check, run or validation went, down to each line of a function body, plus the LLM calls with their tokens and cost.
+- **Usage** (`/usage`): every LLM call with its tokens (input, cache read, cache write, output) and cost, per day, per model and per kind of work. The run page shows its own calls.
 - **Settings** (`/settings`): the language model (Claude Code or Codex on this computer, or any OpenAI-compatible API), Test connection, and the prices used to estimate cost.
 
 ---
@@ -350,7 +350,7 @@ User asks: *"mark buy-milk done and add buy-bread as high priority"*
 
 ---
 
-## Signature wizard (7 steps)
+## Signature wizard (8 steps)
 
 | Step | Route | What happens |
 |------|-------|--------------|
@@ -360,7 +360,8 @@ User asks: *"mark buy-milk done and add buy-bread as high priority"*
 | 4. Relationships | `/signatures/:id/relationships` | Semantic element graph |
 | 5. User flows | `/signatures/:id/flows` | DFA-shaped flow graph |
 | 6. Functions | `/signatures/:id/functions` | Generate & test the function catalogue |
-| 7. Run | `/signatures/:sigId/run` | gather → plan → execute against attached browser |
+| 7. Validate | `/signatures/:id/validate` | An agent runs each function in the attached tab, checks what it did, and fixes the body |
+| 8. Run | `/signatures/:sigId/run` | gather → plan → execute against attached browser |
 
 Signatures can **embed other signatures** as dependencies; the effective context merges transitively at generation time.
 
@@ -474,7 +475,7 @@ The same bridge also runs the [Codex](https://developers.openai.com/codex) CLI w
 
 ### LLM usage
 
-Every LLM call is recorded with its exact token counts: uncached input, cache reads, cache writes, output and reasoning. Each call also gets its cost. Claude Code and OpenRouter report it; for Codex and other API-key models it is estimated from the price list in **Settings → Prices**. You can see it per run and per round trip on their pages, in the runs list, and on the **Usage** page, with totals per day, model and kind of work.
+Every LLM call is recorded with its exact token counts: uncached input, cache reads, cache writes, output and reasoning. Each call also gets its cost. Claude Code and OpenRouter report it; for Codex and other API-key models it is estimated from the price list in **Settings → Prices**. You can see it on each run's page, in the runs list, and on the **Usage** page, with totals per day, model and kind of work.
 
 ### Any OpenAI-compatible API
 
@@ -603,25 +604,23 @@ All authenticated routes require `Authorization: Bearer <jwt>`. Full routing: [`
 | GET | `/api/autolearn/{rid}/stream` | SSE progress: sections, agent actions, analyses |
 | POST | `/api/autolearn/{rid}/mcp` | The agent's browser and section tools (MCP; bearer = the current call's one-time token, used by the bridge) |
 
-### Round trips
+### Validation
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET / POST | `/api/signatures/{id}/roundtrips` | List / start one from a recording (rebuilds the plan; nothing runs yet) |
-| GET | `/api/roundtrips/{rid}` | Get the round trip (plan, status, results, log) |
-| PUT | `/api/roundtrips/{rid}/plan`, `/start-url`, `/picture-judge` | Edit the plan, the start page, the picture judge |
-| POST | `/api/roundtrips/{rid}/confirm`, `/stop` | Start the replays / stop them |
-| POST | `/api/roundtrips/{rid}/plan-change`, `/answers`, `/revert` | Approve a plan change, answer a question, undo a fix |
-| GET | `/api/roundtrips/{rid}/shots/{side}/{step}/{phase}` | A replay or demo picture |
-| GET | `/api/roundtrips/{rid}/stream` | SSE progress |
+| GET / POST | `/api/signatures/{id}/validations` | List runs / start validating functions in the attached tab (`functionIds`, `hint`, `acceptRisk: true`, `allowedOrigins`; needs Claude Code or Codex) |
+| GET / DELETE | `/api/validations/{vid}` | Get a run with its per-function results; delete it |
+| POST | `/api/validations/{vid}/stop` | Stop the run (an unconfirmed change is undone) |
+| POST | `/api/validations/{vid}/revert` | Undo one fix (`resultId`) |
+| GET | `/api/validations/{vid}/stream` | SSE progress: functions, agent actions, runs, body changes |
 
 ### Traces and usage
 
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/traces/{id}` | One trace with its summary |
-| GET | `/api/traces?subject={id}` | Traces of a run, round trip or function |
-| GET | `/api/usage/calls?subject={id}` | LLM calls and totals of a run or round trip |
+| GET | `/api/traces?subject={id}` | Traces of a run, validation run or function |
+| GET | `/api/usage/calls?subject={id}` | LLM calls and totals of a run or validation run |
 | GET | `/api/usage/subjects?ids=a,b` | LLM totals per run (for lists) |
 | GET | `/api/usage/summary?from&to&tz` | Totals per day, model and kind of work, plus the latest calls |
 
@@ -721,7 +720,7 @@ Mazda (design-time catalogue)
 | **Invalidation** | Page structure/content change → cache MISS → re-infer | Element/selector change → `InvalidateDerivedCaches()` → re-run wizard |
 | **Abstraction level** | Still DOM/instruction-oriented (`act("click Sign in")`) | Semantic/app-oriented (`AddTask(name, priority)`) |
 | **Variables** | `%email%` placeholders share one cache entry across values ([docs](https://docs.stagehand.dev/v3/best-practices/caching)) | Function parameters with JSON Schema validation |
-| **Setup cost** | Low — point at URL and go | Higher — 7-step wizard per component |
+| **Setup cost** | Low — point at URL and go | Higher — 8-step wizard per component |
 | **Payoff** | Faster/cheaper **repeat identical actions** on similar pages | Faster/cheaper **repeat business operations** on known components forever |
 
 **Analogy:** Stagehand caching is like memoizing SQL query plans. Mazda's catalogue is like defining stored procedures upfront.
@@ -733,7 +732,7 @@ Mazda (design-time catalogue)
 - **Stable agent contract:** Agents call `AddTask(name)` not `"click the third button in the modal"` — schema-validated before browser touch
 - **Legacy-app fit:** Built for poorly documented APIs + frontend-held logic (the 50h → 1h origin story)
 - **Framework-agnostic:** Works with HTML/JS, React, Vue, or any text-based UI source
-- **Inspectable & editable:** 7-step wizard, live function testing, AI-assisted fix, hand-edited bodies, round trips against your own recordings
+- **Inspectable & editable:** 8-step wizard, live function testing, AI-assisted fix, hand-edited bodies, agent validation of each function
 - **Observable:** failure snapshots, per-line traces, and exact LLM tokens and cost for every call
 - **MCP integration:** Expose curated tools to external agents via `/api/mcp`
 - **Self-hosted:** Docker Compose, your LLM, your Chrome via CDP — no vendor browser lock-in
@@ -763,7 +762,7 @@ Mazda (design-time catalogue)
 
 | Document | Contents |
 |----------|----------|
-| [MAZDA.md](MAZDA.md) | Full architecture, runtime pipeline, LLM providers and usage, CDP stack, learn by watching, round trip, traces, MCP server, persistence, ops, glossary |
+| [MAZDA.md](MAZDA.md) | Full architecture, runtime pipeline, LLM providers and usage, CDP stack, learn by watching, validation, traces, MCP server, persistence, ops, glossary |
 | [FUNCTION_CATALOGUE.md](FUNCTION_CATALOGUE.md) | Function catalogue design, live testing, browser attachment, AI fix |
 
 ---
@@ -784,7 +783,7 @@ mazda-app/
 │       ├── app/                   # Router, auth guard
 │       ├── shared/                # API client, components, tokens
 │       └── features/              # auth, studio, signatures, generation, recordings,
-│                                  # roundtrip, traces, usage, settings, cdp, mcp
+│                                  # validation, traces, usage, settings, cdp, mcp
 ├── tools/claude-bridge/           # Host bridge for Claude Code (node bridge.mjs)
 ├── docker-compose.yml
 ├── .env.example

@@ -106,6 +106,7 @@ public class StartAutoLearnHandler(
     ICdpClient cdp,
     IBrowserAgent agent,
     AutoLearnLive live,
+    Validation.ValidationLive validations,
     IExecutionRegistry feed,
     IServiceScopeFactory scopes,
     ICurrentUser me,
@@ -121,6 +122,8 @@ public class StartAutoLearnHandler(
 
         if (await runs.FindLiveForOwnerAsync(owner, ct) is { } going && live.IsLive(going.Id))
             return Result.Failure<AutoLearnRunDto>(Error.Conflict("An auto-learn run is already going. Stop it first."));
+        if (validations.IsLiveForOwner(owner))
+            return Result.Failure<AutoLearnRunDto>(Error.Conflict("Mazda is validating functions in this tab. Stop that run first."));
         if (await RecordingStarter.ActiveConflictAsync(recordings, host, owner, ct) is { } busy)
             return Result.Failure<AutoLearnRunDto>(Error.Conflict(busy));
         if (await agent.UnavailableReasonAsync(ct) is { } why)

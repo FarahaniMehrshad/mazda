@@ -25,6 +25,8 @@ public static class DependencyInjection
         services.AddSingleton<Mazda.Application.Modules.AutoLearn.AutoLearnLive>();
         services.AddSingleton<Mazda.Application.Common.Usage.SubscriptionUsageMonitor>();
         services.AddSingleton<Mazda.Application.Modules.AutoLearn.AutoLearnToolbox>();
+        services.AddSingleton<Mazda.Application.Modules.Validation.ValidationLive>();
+        services.AddSingleton<Mazda.Application.Modules.Validation.ValidationToolbox>();
         return services;
     }
 }

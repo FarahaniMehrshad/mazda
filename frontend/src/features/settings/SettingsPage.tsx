@@ -182,7 +182,7 @@ export function SettingsPage() {
             Language model
           </div>
           <div style={{ color: "var(--text-3)", marginTop: 4, fontSize: 13, maxWidth: 680 }}>
-            Which model Mazda uses to analyse components, write functions, plan runs and fix round trips. These
+            Which model Mazda uses to analyse components, write functions, plan runs and fix functions. These
             settings apply to the whole installation. An empty field uses the value from <code>.env</code>, shown
             greyed out.
           </div>

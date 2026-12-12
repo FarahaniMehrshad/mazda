@@ -20,7 +20,7 @@ import { UsagePanel } from "@/features/usage/UsagePanel";
 import { costNote, fmtInt, fmtUsd, useSubjectUsage } from "@/features/usage/api";
 
 /**
- * Step 7 of the wizard — Run.
+ * Step 8 of the wizard — Run.
  *
  * Two URL shapes:
  *   /signatures/:id/run          — fresh run against a signature
@@ -117,11 +117,11 @@ export function RunPage() {
       */}
       <div className="mz-scroll" style={{ flex: 1, overflow: "auto" }}>
         <div style={{ padding: "40px 48px 80px", maxWidth: 1200, margin: "0 auto" }}>
-        <StepIndicator step={7} onStepClick={navigator} />
+        <StepIndicator step={8} onStepClick={navigator} />
 
         <div style={{ marginTop: 32 }}>
           <div style={{ fontSize: 11, fontFamily: "var(--f-mono)", color: "var(--text-3)", letterSpacing: "0.05em" }}>
-            STEP 07 · RUN
+            STEP 08 · RUN
           </div>
           <div style={{ fontSize: 22, fontWeight: 500, marginTop: 6 }}>
             {sig.data?.name ?? "…"}
@@ -155,7 +155,7 @@ export function RunPage() {
         )}
         {gen.data?.failureReason && !err && (
           <div style={{ marginTop: 20 }}>
-            <Pill tone="err">{gen.data.failureReason}</Pill>
+            <Pill tone={gen.data.status === "Declined" ? "warn" : "err"}>{gen.data.failureReason}</Pill>
           </div>
         )}
 
@@ -487,7 +487,7 @@ function PromptPane({
           </BtnPrimary>
         )}
         {gen && (
-          <Pill tone={gen.status === "Ready" ? "ok" : gen.status === "Failed" ? "err" : "info"}>
+          <Pill tone={gen.status === "Ready" ? "ok" : gen.status === "Failed" ? "err" : gen.status === "Declined" ? "warn" : "info"}>
             {gen.status}
           </Pill>
         )}

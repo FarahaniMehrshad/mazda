@@ -25,8 +25,9 @@ public static class DependencyInjection
         services.AddScoped<IUserSettingsRepository, UserSettingsRepository>();
         services.AddScoped<ILlmSettingsRepository, LlmSettingsRepository>();
         services.AddScoped<IRecordingRepository, RecordingRepository>();
-        services.AddScoped<IRoundTripRepository, RoundTripRepository>();
+        services.AddScoped<IFunctionBodyHistory, FunctionBodyHistoryRepository>();
         services.AddScoped<Mazda.Application.Modules.AutoLearn.IAutoLearnRepository, AutoLearnRepository>();
+        services.AddScoped<Mazda.Application.Modules.Validation.IValidationRepository, ValidationRepository>();
         services.AddSingleton<Mazda.Application.Common.Tracing.ITraceStore, TraceStore>();
 
         // Security
@@ -70,12 +71,8 @@ public static class DependencyInjection
         services.AddSingleton<IStateGatherer, Runner.StateGatherer>();
         services.AddSingleton<IPlanInterpreter, Runner.PlanInterpreter>();
         services.AddSingleton<IFunctionTester, Runner.FunctionTester>();
-        // Round trip: replay a recording through the catalogue, compare, fix.
-        services.AddSingleton<Mazda.Application.Modules.RoundTrip.IRoundTripReplayer, Runner.RoundTripReplayer>();
-        services.AddSingleton<Mazda.Application.Modules.RoundTrip.IReversePlanner, LlmReversePlanner>();
-        services.AddSingleton<Mazda.Application.Modules.RoundTrip.IEffectJudge, LlmEffectJudge>();
-        services.AddSingleton<Mazda.Application.Modules.RoundTrip.IRoundTripFixer, LlmRoundTripFixer>();
-        services.AddSingleton<Mazda.Application.Modules.RoundTrip.ICatalogueLint, Runner.CatalogueLintService>();
+        // The static body rules, for automatic fixes (validation).
+        services.AddSingleton<Mazda.Application.Modules.Signatures.ICatalogueLint, Runner.CatalogueLintService>();
         // Long-lived "learn by watching" recorder processes (one per active session).
         services.AddSingleton<IRecordingHost, Runner.RecordingHost>();
         // The hands "learn automatically" drives the attached tab with (one process per run).

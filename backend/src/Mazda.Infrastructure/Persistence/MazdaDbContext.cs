@@ -6,61 +6,64 @@ using Mazda.Domain.Modules.Signatures;
 using Mazda.Domain.Modules.Generations;
 using Mazda.Domain.Modules.Mcp;
 using Mazda.Domain.Modules.Recordings;
-using Mazda.Domain.Modules.RoundTrip;
 using Mazda.Domain.Modules.Tracing;
 using Mazda.Domain.Modules.AutoLearn;
+using Mazda.Domain.Modules.Validation;
 
 namespace Mazda.Infrastructure.Persistence;
 
-internal class RecordingScreenshotConfig : IEntityTypeConfiguration<RecordingScreenshot>
+internal class ValidationRunConfig : IEntityTypeConfiguration<ValidationRun>
 {
-    public void Configure(EntityTypeBuilder<RecordingScreenshot> b)
+    public void Configure(EntityTypeBuilder<ValidationRun> b)
     {
-        b.ToTable("recording_screenshots");
-        b.HasKey(x => new { x.SessionId, x.ActionKey });
-        b.Property(x => x.SessionId).HasColumnName("session_id");
-        b.Property(x => x.ActionKey).HasColumnName("action_key").HasMaxLength(80);
-        b.Property(x => x.JpegB64).HasColumnName("jpeg_b64");
-        b.HasOne<RecordingSession>().WithMany()
-         .HasForeignKey(x => x.SessionId)
-         .OnDelete(DeleteBehavior.Cascade);
-    }
-}
-
-internal class RoundTripSessionConfig : IEntityTypeConfiguration<RoundTripSession>
-{
-    public void Configure(EntityTypeBuilder<RoundTripSession> b)
-    {
-        b.ToTable("roundtrip_sessions");
+        b.ToTable("validation_runs");
         b.HasKey(x => x.Id);
-        // Id comes from Entity (client-generated): an added session must be inserted, never updated.
+        // Client-generated id: an added run must be inserted, never updated.
         b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.OwnerId).HasColumnName("owner_id");
         b.Property(x => x.SignatureId).HasColumnName("signature_id");
-        b.Property(x => x.RecordingId).HasColumnName("recording_id");
         b.Property(x => x.Status).HasColumnName("status").HasConversion<string>().HasMaxLength(20);
-        b.Property(x => x.PlanJson).HasColumnName("plan_json");
-        b.Property(x => x.PendingPlanChangeJson).HasColumnName("pending_plan_change_json");
-        b.Property(x => x.ResultJson).HasColumnName("result_json");
-        b.Property(x => x.LogJson).HasColumnName("log_json");
+        b.Property(x => x.StartUrl).HasColumnName("start_url").HasMaxLength(ValidationRun.MaxUrl);
+        b.Property(x => x.AllowedOriginsJson).HasColumnName("allowed_origins");
+        b.Property(x => x.Hint).HasColumnName("hint");
+        b.Property(x => x.RiskAcceptedAt).HasColumnName("risk_accepted_at");
+        b.Property(x => x.CostUsd).HasColumnName("cost_usd").HasPrecision(18, 8);
         b.Property(x => x.Error).HasColumnName("error");
-        b.Property(x => x.StartUrl).HasColumnName("start_url").HasMaxLength(RoundTripSession.MaxStartUrl);
-        b.Property(x => x.PictureJudge).HasColumnName("picture_judge");
+        b.Property(x => x.StartedAt).HasColumnName("started_at");
+        b.Property(x => x.FinishedAt).HasColumnName("finished_at");
+        b.Ignore(x => x.IsLive);
+        b.HasOne<Signature>().WithMany().HasForeignKey(x => x.SignatureId).OnDelete(DeleteBehavior.Cascade);
         b.HasIndex(x => new { x.SignatureId, x.CreatedAt });
+        b.HasIndex(x => new { x.OwnerId, x.Status });
     }
 }
 
-internal class RoundTripShotConfig : IEntityTypeConfiguration<RoundTripShot>
+/// <summary>Function results have no navigation from their run: they are read and written through the repository.</summary>
+internal class FunctionValidationConfig : IEntityTypeConfiguration<FunctionValidation>
 {
-    public void Configure(EntityTypeBuilder<RoundTripShot> b)
+    public void Configure(EntityTypeBuilder<FunctionValidation> b)
     {
-        b.ToTable("roundtrip_shots");
-        b.HasKey(x => new { x.SessionId, x.Run, x.Step, x.Phase });
-        b.Property(x => x.SessionId).HasColumnName("session_id");
-        b.Property(x => x.Run).HasColumnName("run");
-        b.Property(x => x.Step).HasColumnName("step");
-        b.Property(x => x.Phase).HasColumnName("phase").HasMaxLength(10);
-        b.Property(x => x.JpegB64).HasColumnName("jpeg_b64");
+        b.ToTable("validation_functions");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).ValueGeneratedNever();
+        b.Property(x => x.RunId).HasColumnName("run_id");
+        b.Property(x => x.FunctionId).HasColumnName("function_id");
+        b.Property(x => x.Name).HasColumnName("name").HasMaxLength(120);
+        b.Property(x => x.Kind).HasColumnName("kind").HasMaxLength(10);
+        b.Property(x => x.Ordinal).HasColumnName("ordinal");
+        b.Property(x => x.Verdict).HasColumnName("verdict").HasConversion<string>().HasMaxLength(20);
+        b.Property(x => x.Summary).HasColumnName("summary");
+        b.Property(x => x.Problem).HasColumnName("problem");
+        b.Property(x => x.Runs).HasColumnName("runs");
+        b.Property(x => x.PassingRuns).HasColumnName("passing_runs");
+        b.Property(x => x.BodyBefore).HasColumnName("body_before");
+        b.Property(x => x.BodyAfter).HasColumnName("body_after");
+        b.Property(x => x.Undone).HasColumnName("undone");
+        b.Property(x => x.StartedAt).HasColumnName("started_at");
+        b.Property(x => x.FinishedAt).HasColumnName("finished_at");
+        b.Ignore(x => x.IsOpen);
+        b.HasOne<ValidationRun>().WithMany().HasForeignKey(x => x.RunId).OnDelete(DeleteBehavior.Cascade);
+        b.HasIndex(x => new { x.RunId, x.Ordinal });
     }
 }
 
@@ -157,20 +160,6 @@ internal class RunTraceConfig : IEntityTypeConfiguration<RunTrace>
     }
 }
 
-internal class FunctionComparisonProfileConfig : IEntityTypeConfiguration<FunctionComparisonProfile>
-{
-    public void Configure(EntityTypeBuilder<FunctionComparisonProfile> b)
-    {
-        b.ToTable("function_profiles");
-        b.HasKey(x => x.FunctionId);
-        b.Property(x => x.FunctionId).HasColumnName("function_id").ValueGeneratedNever();
-        b.Property(x => x.SignatureId).HasColumnName("signature_id");
-        b.Property(x => x.AcceptedJson).HasColumnName("accepted_json");
-        b.Property(x => x.RejectedJson).HasColumnName("rejected_json");
-        b.Property(x => x.UpdatedAt).HasColumnName("updated_at");
-    }
-}
-
 public class MazdaDbContext(DbContextOptions<MazdaDbContext> options) : DbContext(options), IUnitOfWork
 {
     public DbSet<User> Users => Set<User>();
@@ -184,26 +173,22 @@ public class MazdaDbContext(DbContextOptions<MazdaDbContext> options) : DbContex
     public DbSet<McpTool> McpTools => Set<McpTool>();
     public DbSet<RecordingSession> RecordingSessions => Set<RecordingSession>();
     public DbSet<RecordingEvent> RecordingEvents => Set<RecordingEvent>();
-    public DbSet<RecordingScreenshot> RecordingScreenshots => Set<RecordingScreenshot>();
-    public DbSet<RoundTripSession> RoundTripSessions => Set<RoundTripSession>();
-    public DbSet<RoundTripShot> RoundTripShots => Set<RoundTripShot>();
     public DbSet<FunctionBodyRevision> FunctionBodyRevisions => Set<FunctionBodyRevision>();
-    public DbSet<FunctionComparisonProfile> FunctionComparisonProfiles => Set<FunctionComparisonProfile>();
     public DbSet<RunTrace> RunTraces => Set<RunTrace>();
     public DbSet<AutoLearnRun> AutoLearnRuns => Set<AutoLearnRun>();
     public DbSet<AutoLearnSection> AutoLearnSections => Set<AutoLearnSection>();
+    public DbSet<ValidationRun> ValidationRuns => Set<ValidationRun>();
+    public DbSet<FunctionValidation> FunctionValidations => Set<FunctionValidation>();
     public DbSet<Mazda.Domain.Modules.Usage.LlmCall> LlmCalls => Set<Mazda.Domain.Modules.Usage.LlmCall>();
 
     protected override void OnModelCreating(ModelBuilder mb)
     {
-        mb.ApplyConfiguration(new RecordingScreenshotConfig());
-        mb.ApplyConfiguration(new RoundTripSessionConfig());
-        mb.ApplyConfiguration(new RoundTripShotConfig());
         mb.ApplyConfiguration(new FunctionBodyRevisionConfig());
-        mb.ApplyConfiguration(new FunctionComparisonProfileConfig());
         mb.ApplyConfiguration(new RunTraceConfig());
         mb.ApplyConfiguration(new AutoLearnRunConfig());
         mb.ApplyConfiguration(new AutoLearnSectionConfig());
+        mb.ApplyConfiguration(new ValidationRunConfig());
+        mb.ApplyConfiguration(new FunctionValidationConfig());
         mb.ApplyConfiguration(new UserConfig());
         mb.ApplyConfiguration(new UserSettingsConfig());
         mb.ApplyConfiguration(new LlmSettingsConfig());

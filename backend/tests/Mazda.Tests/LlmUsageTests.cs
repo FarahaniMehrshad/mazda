@@ -169,20 +169,20 @@ public class LlmUsageTests
         {
             var owner = Guid.NewGuid();
             var subject = Guid.NewGuid();
-            LlmUsageContext.Begin(owner, LlmUsageKinds.RoundTrip, subject, "round trip: demo");
-            var trace = TraceContext.Begin("roundtrip", "demo");
+            LlmUsageContext.Begin(owner, LlmUsageKinds.Validation, subject, "validate functions");
+            var trace = TraceContext.Begin("validation", "demo");
             var recorder = new ListRecorder();
             var usage = new LlmUsage(100, 2000, 300, 40, 10, "claude-opus-5-5", 0.0421m);
-            var chat = new MeteredChat(new FakeChat(usage), "judge picture", LlmPricing.Defaults, recorder);
+            var chat = new MeteredChat(new FakeChat(usage), "drive the browser", LlmPricing.Defaults, recorder);
 
             var answer = await chat.CompleteChatSafeAsync(new List<ChatMessage> { new UserChatMessage("hi") }, new ChatCompletionOptions());
 
             Assert.Equal(2440, answer.Tokens);
             var row = Assert.Single(recorder.Rows);
             Assert.Equal(owner, row.OwnerId);
-            Assert.Equal(LlmUsageKinds.RoundTrip, row.Kind);
+            Assert.Equal(LlmUsageKinds.Validation, row.Kind);
             Assert.Equal(subject, row.SubjectId);
-            Assert.Equal("judge picture", row.Purpose);
+            Assert.Equal("drive the browser", row.Purpose);
             Assert.Equal(trace.Id, row.TraceId);
             Assert.Equal((100L, 2000L, 300L, 40L, 10L), (row.InputTokens, row.CacheReadTokens, row.CacheWriteTokens, row.OutputTokens, row.ReasoningTokens));
             Assert.Equal(0.0421m, row.CostUsd);

@@ -105,15 +105,15 @@ public class TraceTests
     [Fact]
     public void A_script_attaches_under_the_span_that_was_open_when_it_ran()
     {
-        var rec = new TraceRecorder("roundtrip", "rt");
-        using (rec.Span("round trip"))
-        using (rec.Span("replay 1"))
+        var rec = new TraceRecorder("validation", "v");
+        using (rec.Span("validate functions"))
+        using (rec.Span("run AddTask"))
             rec.AddScript(Build(TraceRecorder.Now()));
         var doc = rec.Snapshot();
-        var replay = doc.Nodes.Single(n => n.Name == "replay 1");
+        var replay = doc.Nodes.Single(n => n.Name == "run AddTask");
         var script = doc.Nodes.Single(n => n.Name.StartsWith("script: "));
         Assert.Equal(replay.Id, script.Parent);
-        Assert.Equal(doc.Nodes.Single(n => n.Name == "round trip").Id, replay.Parent);
+        Assert.Equal(doc.Nodes.Single(n => n.Name == "validate functions").Id, replay.Parent);
         Assert.Equal(doc.Nodes.Count, doc.Nodes.Select(n => n.Id).Distinct().Count());
     }
 

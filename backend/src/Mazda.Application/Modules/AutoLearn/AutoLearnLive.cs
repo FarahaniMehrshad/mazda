@@ -138,9 +138,8 @@ public sealed class AutoLearnLive
     /// <summary>Opens an agent call and returns the bearer token its MCP requests must carry.</summary>
     public string BeginCall(LiveRun run, Guid callId)
     {
-        var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
-            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        run.SetCall(new LiveCall { CallId = callId, TokenHash = Hash(token) });
+        var (token, hash) = AgentCallToken.New();
+        run.SetCall(new LiveCall { CallId = callId, TokenHash = hash });
         return token;
     }
 
@@ -153,9 +152,25 @@ public sealed class AutoLearnLive
         if (string.IsNullOrWhiteSpace(bearer) || !_runs.TryGetValue(runId, out var run)) return null;
         var call = run.Call;
         if (call is null) return null;
-        var got = Hash(bearer.Trim());
-        return CryptographicOperations.FixedTimeEquals(got, call.TokenHash) ? (run, call) : null;
+        return AgentCallToken.Matches(bearer, call.TokenHash) ? (run, call) : null;
     }
+}
+
+/// <summary>
+/// The bearer token of one agent call: 32 random bytes, kept only as a SHA-256
+/// hash and compared in fixed time. Auto-learn and validation calls use it alike.
+/// </summary>
+public static class AgentCallToken
+{
+    public static (string Token, byte[] Hash) New()
+    {
+        var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        return (token, Hash(token));
+    }
+
+    public static bool Matches(string? bearer, byte[] hash)
+        => !string.IsNullOrWhiteSpace(bearer) && CryptographicOperations.FixedTimeEquals(Hash(bearer.Trim()), hash);
 
     private static byte[] Hash(string s) => SHA256.HashData(Encoding.UTF8.GetBytes(s));
 }
