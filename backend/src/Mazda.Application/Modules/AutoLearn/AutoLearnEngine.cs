@@ -4,6 +4,7 @@ using Mazda.Application.Common.Usage;
 using Mazda.Application.Modules.Cdp;
 using Mazda.Application.Modules.Recordings;
 using Mazda.Application.Modules.Settings;
+using Mazda.Application.Modules.Workspaces;
 using Mazda.Domain.Common;
 using Mazda.Domain.Modules.AutoLearn;
 
@@ -105,18 +106,39 @@ public sealed class AutoLearnEngine(
           navigate to the app's start url first; it often recovers.
         - Call stop_exploring only when everything worth learning has been tried, or
           the app cannot be used any more even from its start url.
+
+        Functions Mazda already has (when the prompt lists "Mazda functions you can use"):
+        - Other parts of this app were learned before. What those functions do, Mazda
+          already knows: never begin a section to learn it again.
+        - Use use_function to get the page where you need it instead of doing it by hand,
+          e.g. create the item you want to explore, then begin_section and explore what is
+          new. use_function is not recorded; you may call it before begin_section or in the
+          middle of a section. Functions that read the page tell you what is there.
+        - Setting the page up this way is not exploring, so it is allowed even for things
+          outside the author's focus. When what you want to explore needs something that
+          does not exist yet (an item to edit, a record to open), make it with use_function
+          first. Never end a section or call stop_exploring because it is missing while a
+          listed function can make it.
+        - If a function fails, you may do that step by hand; then say so in end_section.
         """;
 
     /// <param name="page">The page as the last turn left it; its refs work right away, so no snapshot turn is needed.</param>
-    public static string AgentPrompt(AutoLearnRun run, IReadOnlyList<string> origins, PageSnapshot? page, TimeSpan left, string ledger) => $"""
+    /// <param name="usable">The functions Mazda already has elsewhere in the app, as <see cref="UsableCatalogue.Describe"/> lists them; empty for none.</param>
+    public static string AgentPrompt(AutoLearnRun run, IReadOnlyList<string> origins, PageSnapshot? page, TimeSpan left, string ledger, string usable = "") => $"""
         App: {run.StartUrl}
         The app's sites: {(origins.Count == 0 ? "the current site" : string.Join(", ", origins))}
         The tab is on: {page?.Url ?? run.StartUrl}
         Time left for exploring: about {Math.Max(1, (int)Math.Round(left.TotalMinutes))} minute(s).
-        {FocusBlock(run.Focus)}
+        {FocusBlock(run.Focus, !string.IsNullOrWhiteSpace(usable))}{UsableBlock(usable)}
         {ledger}
 
         {PageBlock(page)}
+        """;
+
+    private static string UsableBlock(string usable) => string.IsNullOrWhiteSpace(usable) ? "" : $"""
+        Mazda functions you can use (use_function; not recorded, never learn them again), nearest part of the app first:
+        {usable}
+
         """;
 
     private static string PageBlock(PageSnapshot? page) => page is null
@@ -128,7 +150,7 @@ public sealed class AutoLearnEngine(
     /// The author's focus scopes the whole run: it limits what the agent explores, and
     /// it does not just pick what comes first. Empty when the author gave none.
     /// </summary>
-    private static string FocusBlock(string? focus) => string.IsNullOrWhiteSpace(focus) ? "" : $"""
+    private static string FocusBlock(string? focus, bool canSetUp = false) => string.IsNullOrWhiteSpace(focus) ? "" : $"""
         The author limited this run to the following. It is your scope for the whole run
         and overrides any guideline that says to explore the rest of the app:
         <focus>
@@ -141,6 +163,13 @@ public sealed class AutoLearnEngine(
         - If the author names areas to avoid, never open them.
         - Call stop_exploring once everything worth learning inside the scope has been
           tried, even if time is left and the rest of the app is unexplored.
+        {(canSetUp ? SetUpInScope : "")}
+        """;
+
+    private const string SetUpInScope = """
+        - Making what the scope needs with use_function (an item to work on) is setting up,
+          not exploring: do it, then explore the scope. The scope is not covered while it
+          only lacked something a listed function can make.
 
         """;
 
@@ -180,6 +209,9 @@ public sealed class AutoLearnEngine(
             var (target, targetError) = await CdpTargetResolver.ResolveValidatedAsync(userSettings, cdp, ownerId, ct);
             if (targetError is not null) throw new AbortRun(targetError);
             if (target.TargetId is null) throw new AbortRun("Attach a browser tab first (browser chip in the top bar).");
+
+            liveRun.Target = target;
+            liveRun.Usable = await UsableAsync(run, ct);
 
             IBrowserDriver driver;
             try { driver = await drivers.StartAsync(runId, target, origins, ct); }
@@ -259,6 +291,32 @@ public sealed class AutoLearnEngine(
     }
 
     /// <summary>
+    /// The functions other signatures of the app already have, which the agent
+    /// may use instead of learning them again. Read once, at the start.
+    /// </summary>
+    private async Task<UsableCatalogue> UsableAsync(AutoLearnRun run, CancellationToken ct)
+    {
+        try
+        {
+            using var scope = scopes.CreateScope();
+            var usable = await scope.ServiceProvider.GetRequiredService<WorkspaceNeighbours>().ForSignatureAsync(run.SignatureId, run.OwnerId, ct);
+            if (!usable.IsEmpty)
+                Write("functions-available", new
+                {
+                    count = usable.Functions.Count,
+                    signatures = usable.Signatures.Select(s => new { name = s.Signature.Name, path = s.Path, functions = s.Signature.Functions.Count }),
+                });
+            return usable;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Exploring works without them, just as before.
+            Write("limit", new { message = "Could not read the functions Mazda already has elsewhere in the app: " + ExceptionMessage.Describe(ex) });
+            return UsableCatalogue.Empty;
+        }
+    }
+
+    /// <summary>
     /// An AutoPilot signature has no review step: what the run learned is applied
     /// as soon as its sections are analyzed (the Apply button's default).
     /// </summary>
@@ -300,7 +358,7 @@ public sealed class AutoLearnEngine(
         {
             using var agentCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var spec = new AgentTaskSpec(run.Id, callId, token, AgentSystemPrompt,
-                AgentPrompt(run, origins, _last, left, liveRun.Ledger.Describe()),
+                AgentPrompt(run, origins, _last, left, liveRun.Ledger.Describe(), liveRun.Usable.Describe()),
                 MaxTurns: MaxTurnsPerCall, TimeoutSec: (int)Math.Clamp(left.TotalSeconds + DeadlineGrace.TotalSeconds + 30, 60, 3600));
             var (provider, stopAt) = await UsageLimitAsync(ct);
             var agentRun = agent.RunTaskAsync(spec, e =>
@@ -448,10 +506,58 @@ public sealed class SectionRecorder(
         finally { _lock.Release(); }
     }
 
+    public async Task<T> OutsideRecordingAsync<T>(string why, Func<CancellationToken, Task<T>> work, CancellationToken ct)
+    {
+        await _lock.WaitAsync(ct);
+        try
+        {
+            var cur = Current;
+            if (cur is not null)
+                await CloseCoreAsync(AutoLearnSectionOutcome.CutShort, null, null,
+                    $"Split to {why} without recording it; continued in part {cur.Part + 1}.", split: true);
+            try { return await work(ct); }
+            finally
+            {
+                if (cur is not null)
+                {
+                    var next = await OpenCoreAsync(cur.Area, cur.Intent, cur.Part + 1, ct);
+                    AutoLearnFeed.Write(feed, run.Id, "rollover", new { from = cur.SectionId, to = next.SectionId, reason = why, part = next.Part });
+                }
+            }
+        }
+        finally { _lock.Release(); }
+    }
+
+    private readonly object _setupLock = new();
+    private readonly List<string> _setup = new();
+    public const int MaxSetupLines = 6;
+
+    public void NoteSetup(string line)
+    {
+        lock (_setupLock)
+        {
+            _setup.Add(SnapshotText.Clip(line, 200));
+            if (_setup.Count > MaxSetupLines) _setup.RemoveAt(0);
+        }
+    }
+
+    /// <summary>What set the page up since the last recording opened (then forgotten): " Started from: …", or "".</summary>
+    private string TakeSetup()
+    {
+        lock (_setupLock)
+        {
+            if (_setup.Count == 0) return "";
+            var text = " Started from what Mazda's existing functions did (not recorded): " + string.Join("; ", _setup) + ".";
+            _setup.Clear();
+            return text;
+        }
+    }
+
     private async Task<LiveSection> OpenCoreAsync(string area, string intent, int part, CancellationToken ct)
     {
         var ordinal = Interlocked.Increment(ref _opened) - 1;
         var section = AutoLearnSection.Open(run.Id, ordinal, area, intent, part);
+        var recordingIntent = section.RecordingIntent + TakeSetup();
         Guid recordingId;
         using (var scope = scopes.CreateScope())
         {
@@ -465,7 +571,7 @@ public sealed class SectionRecorder(
                 throw new InvalidOperationException(busy);
             var session = await RecordingStarter.StartAsync(recordings, host, scopeUow, new RecordingStart(
                 run.OwnerId, run.SignatureId, target, currentUrl() ?? run.StartUrl, origins,
-                Label: SnapshotText.Clip(section.RecordingIntent, 200), Intent: section.RecordingIntent,
+                Label: SnapshotText.Clip(section.RecordingIntent, 200), Intent: recordingIntent,
                 Limits: RecordingCaps, TrustSyntheticSelect: true, AutoLearnSectionId: section.Id), ct);
             recordingId = session.Id;
             section.AttachRecording(recordingId);

@@ -27,7 +27,7 @@ public class PlannerTests
         var chat = new ScriptedChat(
             """{"reasoning":"گزینهٔ نمودار خطی موجود است.","steps":[{"id":"s1","call":"AddCard","args":{"index":8}}]}""",
             "The line chart option is available.");
-        var plan = await new LlmPlanGenerator(new Gateway(chat)).GeneratePlanAsync(Sig(), null, State(), "draw a line chart");
+        var plan = await new LlmPlanGenerator(new Gateway(chat)).GeneratePlanAsync(RunScope.ForSignature(Sig(), null), State(), "draw a line chart");
 
         Assert.Equal("The line chart option is available.", plan.Plan.Reasoning);
         Assert.Single(plan.Plan.Steps);
@@ -40,7 +40,7 @@ public class PlannerTests
     public async Task An_english_reasoning_costs_no_second_call()
     {
         var chat = new ScriptedChat("""{"reasoning":"Add the line chart.","steps":[{"id":"s1","call":"AddCard","args":{"index":8}}]}""");
-        var plan = await new LlmPlanGenerator(new Gateway(chat)).GeneratePlanAsync(Sig(), null, State(), "draw a line chart");
+        var plan = await new LlmPlanGenerator(new Gateway(chat)).GeneratePlanAsync(RunScope.ForSignature(Sig(), null), State(), "draw a line chart");
 
         Assert.Equal("Add the line chart.", plan.Plan.Reasoning);
         Assert.Equal(1, chat.Calls);
@@ -74,7 +74,7 @@ public class PlannerTests
     }
 
     /// <summary>Answers with the given texts in order; each answer uses 15 tokens.</summary>
-    private sealed class ScriptedChat(params string[] answers) : ILlmChat
+    internal sealed class ScriptedChat(params string[] answers) : ILlmChat
     {
         public int Calls { get; private set; }
         public string Provider => "openai";

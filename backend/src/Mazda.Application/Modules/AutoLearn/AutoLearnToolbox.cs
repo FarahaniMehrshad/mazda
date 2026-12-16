@@ -1,6 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mazda.Application.Common.Abstractions;
+using Mazda.Application.Common;
+using Mazda.Application.Modules.Workspaces;
+using Mazda.Domain.Common;
 using Mazda.Domain.Modules.AutoLearn;
 
 namespace Mazda.Application.Modules.AutoLearn;
@@ -35,7 +38,7 @@ public static class AutoLearnFeed
 /// its size limit continues in a new part (a new, small recording) before the
 /// action runs, so nothing is refused for size and no recording grows large.
 /// </summary>
-public sealed class AutoLearnToolbox(AutoLearnLive live, IExecutionRegistry feed)
+public sealed class AutoLearnToolbox(AutoLearnLive live, IExecutionRegistry feed, IFunctionTester tester)
 {
     public const string ServerName = "mazda";
 
@@ -146,6 +149,14 @@ public sealed class AutoLearnToolbox(AutoLearnLive live, IExecutionRegistry feed
         Tool("back", "Go back one page in the tab's history.", Schema(new JsonObject())),
         Tool("wait", "Wait for the page (1–5 seconds), e.g. for something that loads slowly.",
             Schema(new JsonObject { ["seconds"] = new JsonObject { ["type"] = "number", ["minimum"] = 1, ["maximum"] = 5 } })),
+        Tool("use_function", "Run a function Mazda already has (listed under \"Mazda functions you can use\") to set the page up, e.g. " +
+                             "create the item you want to explore. It is not recorded, so Mazda does not learn it again. Works with or " +
+                             "without an open section. Returns whether it threw, what it returned, and what changed on the page.",
+            Schema(new JsonObject
+            {
+                ["name"] = Str("The function's full name as listed, like \"Orders.AddOrder\"."),
+                ["args"] = new JsonObject { ["type"] = "object", ["description"] = "Its arguments, matching its parameters. {} when it takes none." },
+            }, "name")),
     };
 
     /// <summary>Runs one <c>tools/call</c>. Never throws for the model's mistakes: they come back as error replies.</summary>
@@ -165,6 +176,7 @@ public sealed class AutoLearnToolbox(AutoLearnLive live, IExecutionRegistry feed
             case "begin_section": return await BeginSectionAsync(run, call, sections, args, ct);
             case "end_section": return await EndSectionAsync(call, sections, args, ct);
             case "stop_exploring": return await StopExploringAsync(run, call, sections, args, ct);
+            case "use_function": return await UseFunctionAsync(run, call, sections, args, ct);
         }
 
         if (name == "act") return await ActAsync(run, call, sections, args, ct);
@@ -332,6 +344,108 @@ public sealed class AutoLearnToolbox(AutoLearnLive live, IExecutionRegistry feed
         else if (SnapshotText.Redrawn(drawn, picture is not null) is { } line)
             text += "\n\n" + line;
         return new ToolReply(text, failed, picture);
+    }
+
+    /// <summary>
+    /// <c>use_function</c>: runs a function another signature of the app already
+    /// has, through the same harness as runtime and Validate, with nothing
+    /// recording: an open section is split around it. What it did is noted, so
+    /// the next recording says where it started from and is not learned again.
+    /// </summary>
+    private async Task<ToolReply> UseFunctionAsync(LiveRun run, LiveCall call, ISectionControl sections, JsonObject args, CancellationToken ct)
+    {
+        if (DateTime.UtcNow > run.Deadline)
+            return Limit(run, "The time for exploring is up. Call end_section now with what you learned.");
+        if (run.Usable.IsEmpty)
+            return new ToolReply("Mazda has no functions elsewhere in this app yet; do it through the page.", true);
+        var name = Str(args["name"]);
+        if (name is null) return new ToolReply("use_function needs the function's name.", true);
+        if (run.Usable.Find(name) is not { } usable) return new ToolReply(run.Usable.NotFound(name), true);
+        var argsNode = args["args"] switch
+        {
+            JsonObject o => o,
+            JsonValue v when v.TryGetValue<string>(out var text) && ParseObject(text) is { } parsed => parsed,
+            null => new JsonObject(),
+            _ => null,
+        };
+        if (argsNode is null) return new ToolReply("args must be an object, like {\"index\": 0}.", true);
+        var argsJson = argsNode.ToJsonString();
+        var fn = usable.Function;
+        if (FunctionArgs.Validate(fn.ParametersJsonSchema, argsJson) is { } argError)
+            return new ToolReply($"{usable.QualifiedName} was not run: {argError}", true);
+        var driver = run.Driver;
+        if (driver is null || !driver.IsAlive || run.Target is not { } target)
+            return new ToolReply("The browser connection is gone. Stop now.", true);
+
+        await call.Gate.WaitAsync(ct);
+        try
+        {
+            if (call.IsOver) return new ToolReply("This turn is over. Stop now.", true);
+            var before = call.Last;
+            var wasOpen = sections.Current;
+            var line = $"{usable.QualifiedName}({SnapshotText.Clip(argsJson, 120)})";
+            // The harness drives the same tab: it must be in front, or Chrome draws nothing and its waits crawl.
+            var front = await Validation.LiveValidation.FrontAsync(driver, ct);
+            if (!front.Ok)
+            {
+                Ran(run, usable, argsJson, ok: false, ms: null, front.Error ?? "The tab did not answer.");
+                return new ToolReply($"{usable.QualifiedName} was not run: {front.Error ?? "the tab did not answer."}", true);
+            }
+            FunctionTestOutcome outcome;
+            try
+            {
+                outcome = await sections.OutsideRecordingAsync($"run {usable.QualifiedName}", async c =>
+                {
+                    var o = await tester.TestAsync(usable.Owner.Signature, usable.Owner.Dependencies.Count > 0 ? usable.Owner.Dependencies : null,
+                        fn.Name, argsJson, target, c);
+                    // Only what changed the page set it up; a function that reads it did not.
+                    if (o.Ok && fn.Kind == Mazda.Domain.Modules.Signatures.FunctionKind.Action) sections.NoteSetup(line);
+                    return o;
+                }, ct);
+            }
+            catch (HarnessException ex)
+            {
+                Ran(run, usable, argsJson, ok: false, ms: null, ex.Message);
+                return new ToolReply($"{usable.QualifiedName} could not be run at all: {SnapshotText.Clip(ExceptionMessage.Describe(ex), 2_000)}", true);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Ran(run, usable, argsJson, ok: false, ms: null, ex.Message);
+                return new ToolReply($"{usable.QualifiedName} could not be run: {SnapshotText.Clip(ex.Message, 500)}. " +
+                                     (wasOpen is not null && sections.Current is null ? "The open section was closed; begin a new one." : ""), true);
+            }
+
+            // The harness changed the page outside the driver: read it again (refs that still exist keep their numbers).
+            var after = await driver.SendAsync(new DriverCommand("observe"), ct);
+            if (after.Snapshot is { } page) { call.Last = page; run.Ledger.Saw(page); }
+            if (outcome.Ok) run.Ledger.Used(usable.QualifiedName);
+            Ran(run, usable, argsJson, outcome.Ok, outcome.DurationMs, outcome.Ok ? null : outcome.ErrorMessage, outcome.ReturnedJson);
+            var text = Validation.ValidationToolbox.RunText(fn, argsJson, outcome, before, after.Snapshot, null, usable.QualifiedName);
+            var note = sections.Current is { } part && wasOpen is not null
+                ? $"Not recorded: the section goes on recording as part {part.Part}."
+                : "Not recorded.";
+            return new ToolReply(text + "\n\n" + note, !outcome.Ok);
+        }
+        finally { call.Gate.Release(); }
+    }
+
+    private void Ran(LiveRun run, UsableFunction usable, string argsJson, bool ok, int? ms, string? error, string? returned = null)
+        => AutoLearnFeed.Write(feed, run.RunId, "function-run", new
+        {
+            sectionId = run.Sections?.Current?.SectionId,
+            function = usable.QualifiedName,
+            signature = usable.Owner.Signature.Name,
+            args = SnapshotText.Clip(argsJson, 300),
+            ok,
+            ms,
+            error = error is null ? null : SnapshotText.Clip(error, 300),
+            returned = returned is null ? null : SnapshotText.Clip(returned, 300),
+        });
+
+    private static JsonObject? ParseObject(string text)
+    {
+        try { return JsonNode.Parse(text) as JsonObject; }
+        catch (JsonException) { return null; }
     }
 
     private async Task<ToolReply> BeginSectionAsync(LiveRun run, LiveCall call, ISectionControl sections, JsonObject args, CancellationToken ct)

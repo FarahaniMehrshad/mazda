@@ -448,15 +448,31 @@ public static class McpServer
         {
             // Listed but not callable. Say so here rather than let the agent
             // find out by spending a call on it.
+            descriptionParts.Add(d.IsWorkspace
+                ? $"NOT READY: no component in the \"{d.TargetName}\" workspace has an action " +
+                  "catalogue yet, so any call to this tool will fail. Its owner needs to " +
+                  "generate them in MAZDA first."
+                : $"NOT READY: the backing component \"{d.TargetName}\" has no action " +
+                  "catalogue yet, so any call to this tool will fail. Its owner needs to " +
+                  "generate one in MAZDA first.");
+        }
+        else if (d.IsWorkspace)
+        {
+            // A workspace is several sections of one app. MAZDA first picks the
+            // sections a request needs, then plans with their actions only.
             descriptionParts.Add(
-                $"NOT READY: the backing component \"{d.SignatureName}\" has no action " +
-                "catalogue yet, so any call to this tool will fail. Its owner needs to " +
-                "generate one in MAZDA first.");
+                $"Drives the \"{d.TargetName}\" part of an app through its real UI in a " +
+                "browser. It is made of the sections below, each with components and the " +
+                "actions they offer. Describe the OUTCOME you want in plain English — MAZDA " +
+                "picks the sections it needs, reads their live state, then composes their " +
+                "actions to achieve it. Do not write code, CSS selectors, or step-by-step UI " +
+                "instructions; a request outside these actions cannot be carried out.\n\n" +
+                "Available sections and actions:\n" + d.CatalogueJson);
         }
         else
         {
             descriptionParts.Add(
-                $"Drives the \"{d.SignatureName}\" component through its real UI in a " +
+                $"Drives the \"{d.TargetName}\" component through its real UI in a " +
                 "browser. Describe the OUTCOME you want in plain English — MAZDA reads " +
                 "the component's live state, then composes the actions below to achieve " +
                 "it. Do not write code, CSS selectors, or step-by-step UI instructions; " +

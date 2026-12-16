@@ -1,5 +1,8 @@
 using System.Text.Json.Nodes;
+using Mazda.Application.Common.Abstractions;
 using Mazda.Application.Modules.AutoLearn;
+using Mazda.Application.Modules.Workspaces;
+using Mazda.Domain.Modules.Signatures;
 using Mazda.Domain.Modules.AutoLearn;
 using Mazda.Infrastructure.Llm;
 using Mazda.Infrastructure.Runner;
@@ -229,6 +232,17 @@ public class AutoLearnTests
             return Open(c.Area, c.Intent, c.Part + 1);
         }
 
+        public async Task<T> OutsideRecordingAsync<T>(string why, Func<CancellationToken, Task<T>> work, CancellationToken ct)
+        {
+            var cur = Current;
+            if (cur is not null) await CloseAsync(AutoLearnSectionOutcome.CutShort, null, null, why, ct);
+            Log.Add($"outside {why}");
+            try { return await work(ct); }
+            finally { if (cur is not null) Open(cur.Area, cur.Intent, cur.Part + 1); }
+        }
+
+        public void NoteSetup(string line) => Log.Add($"setup {line}");
+
         private LiveSection Open(string area, string intent, int part)
         {
             Log.Add($"open {area}: {intent} #{part}");
@@ -237,7 +251,22 @@ public class AutoLearnTests
         }
     }
 
-    private sealed record Kit(AutoLearnToolbox Box, LiveRun Run, string Token, FakeDriver Driver, FakeSections Sections, InMemoryExecutionRegistry Feed)
+    /// <summary>Runs functions without a browser; notes whether a section was recording at the time.</summary>
+    private sealed class FakeTester(FakeSections sections) : IFunctionTester
+    {
+        public bool Pass = true;
+        public readonly List<(string Signature, string Name, string Args, bool Recording)> Runs = new();
+        public Task<FunctionTestOutcome> TestAsync(Signature signature, IReadOnlyList<Signature>? dependencies, string name, string argsJson,
+            CdpTarget target, CancellationToken ct = default)
+        {
+            Runs.Add((signature.Name, name, argsJson, sections.Current is not null));
+            return Task.FromResult(Pass
+                ? new FunctionTestOutcome(true, name.StartsWith("Get") ? "[\"order 1\"]" : null, null, null, null, 40, "https://app.example.com/todos", "Todos", "")
+                : new FunctionTestOutcome(false, null, "RuntimeError", "locator.click: Timeout 5000ms exceeded.", "", 5000, "https://app.example.com/todos", "Todos", ""));
+        }
+    }
+
+    private sealed record Kit(AutoLearnToolbox Box, LiveRun Run, string Token, FakeDriver Driver, FakeSections Sections, InMemoryExecutionRegistry Feed, FakeTester Tester)
     {
         public Task<ToolReply> Call(string tool, JsonObject? args = null) => Box.CallAsync(Run.RunId, Token, tool, args);
         public Task<ToolReply> Click(string r) => Call("click", new JsonObject { ["ref"] = r });
@@ -258,7 +287,8 @@ public class AutoLearnTests
         if (limits is not null) run.Limits = limits;
         var token = live.BeginCall(run, Guid.NewGuid());
         feed.Reset(run.RunId);
-        var kit = new Kit(new AutoLearnToolbox(live, feed), run, token, driver, sections, feed);
+        var tester = new FakeTester(sections);
+        var kit = new Kit(new AutoLearnToolbox(live, feed, tester), run, token, driver, sections, feed, tester);
         if (looked) { await kit.Call("snapshot"); driver.Sent.Clear(); }
         return kit;
     }
@@ -268,7 +298,7 @@ public class AutoLearnTests
     {
         var names = AutoLearnToolbox.Tools().OfType<JsonObject>().Select(t => t["name"]!.GetValue<string>()).ToList();
         Assert.Equal(new[] { "snapshot", "begin_section", "end_section", "stop_exploring", "click", "hover", "type", "press",
-                             "select", "drag", "act", "screenshot", "scroll", "navigate", "back", "wait" }, names);
+                             "select", "drag", "act", "screenshot", "scroll", "navigate", "back", "wait", "use_function" }, names);
         Assert.DoesNotContain("finish", names);
         Assert.All(AutoLearnToolbox.Tools().OfType<JsonObject>(), t => Assert.Equal("object", t["inputSchema"]!["type"]!.GetValue<string>()));
     }
@@ -739,5 +769,147 @@ public class AutoLearnTests
         Assert.Equal("many", d.Why);
         Assert.Equal("/tmp/x/shot-7.jpg", a.Value.Shot);
         Assert.Null(BrowserDriver.ParseAnswer(JsonNode.Parse("""{"n":8,"ok":true,"drawn":null}""")!.AsObject())!.Value.Result.Drawn);
+    }
+
+    // ── use_function: the functions Mazda already has elsewhere in the app ──
+
+    private static async Task<(Kit Kit, FakeTester Tester)> WithFunctions()
+    {
+        var k = await Toolbox();
+        var orders = WorkspaceTests.Sig("Orders", null, "AddOrder", "GetOrders");
+        var customers = WorkspaceTests.Sig("Customers", null, "AddCustomer");
+        k.Run.Usable = new UsableCatalogue(new[]
+        {
+            new UsableSignature(orders, Array.Empty<Signature>(), "Orders", "Shop › Sales", 0),
+            new UsableSignature(customers, Array.Empty<Signature>(), "Customers", "Shop › Sales", 0),
+        });
+        k.Run.Target = new CdpTarget(9222, "tab-1");
+        return (k, k.Tester);
+    }
+
+    private static JsonObject Use(string name, JsonObject? args = null)
+        => new() { ["name"] = name, ["args"] = args ?? new JsonObject() };
+
+    [Fact]
+    public async Task A_function_runs_without_a_section_and_is_not_recorded()
+    {
+        var (k, tester) = await WithFunctions();
+        var r = await k.Call("use_function", Use("Orders.AddOrder", new JsonObject { ["index"] = 2 }));
+
+        Assert.False(r.IsError, r.Text);
+        Assert.Equal(("Orders", "AddOrder", "{\"index\":2}", false), Assert.Single(tester.Runs));
+        Assert.Contains("Orders.AddOrder", r.Text);
+        Assert.Contains("Not recorded.", r.Text);
+        // No section was opened for it, and the next recording will say where it started from.
+        Assert.Equal(new[] { "outside run Orders.AddOrder", "setup Orders.AddOrder({\"index\":2})" }, k.Sections.Log);
+        Assert.Equal(new[] { "front", "observe" }, k.Driver.Sent.Select(c => c.Op));
+        Assert.Contains("Existing functions used so far (not recorded): Orders.AddOrder", k.Run.Ledger.Describe());
+        Assert.Contains("\"type\":\"function-run\"", string.Join("\n", k.Feed.GetLog(k.Run.RunId)));
+    }
+
+    [Fact]
+    public async Task An_open_section_is_split_around_the_function()
+    {
+        var (k, tester) = await WithFunctions();
+        await k.Begin("Order page", "Change an order's status");
+        await k.Click("e1");
+        var r = await k.Call("use_function", Use("AddOrder"));   // a bare name that only one signature has
+
+        Assert.False(r.IsError, r.Text);
+        Assert.False(Assert.Single(tester.Runs).Recording);
+        Assert.Contains("part 2", r.Text);
+        Assert.Equal(new[]
+        {
+            "open Order page: Change an order's status #1",
+            "close Order page: Change an order's status #1 CutShort actions=1",
+            "outside run Orders.AddOrder",
+            "setup Orders.AddOrder({})",
+            "open Order page: Change an order's status #2",
+        }, k.Sections.Log);
+    }
+
+    [Fact]
+    public async Task A_function_that_only_reads_sets_nothing_up()
+    {
+        var (k, tester) = await WithFunctions();
+        var r = await k.Call("use_function", Use("Orders.GetOrders"));
+        Assert.False(r.IsError, r.Text);
+        Assert.Contains("Returned: [\"order 1\"]", r.Text);
+        Assert.Equal(new[] { "outside run Orders.GetOrders" }, k.Sections.Log);
+    }
+
+    [Fact]
+    public async Task Unknown_names_and_bad_arguments_run_nothing()
+    {
+        var (k, tester) = await WithFunctions();
+
+        var unknown = await k.Call("use_function", Use("Orders.DeleteOrder"));
+        Assert.True(unknown.IsError);
+        Assert.Contains("Orders has no function named DeleteOrder. It has: Orders.AddOrder, Orders.GetOrders.", unknown.Text);
+
+        var bad = await k.Call("use_function", Use("Orders.AddOrder", new JsonObject { ["colour"] = "red" }));
+        Assert.True(bad.IsError);
+        Assert.Contains("was not run", bad.Text);
+
+        Assert.Empty(tester.Runs);
+        Assert.Empty(k.Sections.Log);
+    }
+
+    [Fact]
+    public async Task A_function_that_throws_says_so_and_sets_nothing_up()
+    {
+        var (k, tester) = await WithFunctions();
+        tester.Pass = false;
+        var r = await k.Call("use_function", Use("Orders.AddOrder"));
+        Assert.True(r.IsError);
+        Assert.Contains("threw", r.Text);
+        Assert.DoesNotContain(k.Sections.Log, l => l.StartsWith("setup"));
+        Assert.DoesNotContain("Existing functions used", k.Run.Ledger.Describe());
+    }
+
+    [Fact]
+    public async Task No_functions_after_the_deadline_or_when_the_app_has_none()
+    {
+        var (k, tester) = await WithFunctions();
+        k.Run.Deadline = DateTime.UtcNow.AddSeconds(-1);
+        Assert.Contains("time for exploring is up", (await k.Call("use_function", Use("Orders.AddOrder"))).Text);
+
+        var plain = await Toolbox();
+        Assert.Contains("no functions elsewhere", (await plain.Call("use_function", Use("Orders.AddOrder"))).Text);
+        Assert.Empty(tester.Runs);
+    }
+
+    [Fact]
+    public void The_prompt_lists_usable_functions_nearest_first_within_its_budget()
+    {
+        var near = WorkspaceTests.Sig("Orders", null, "AddOrder", "GetOrders");
+        var far = WorkspaceTests.Sig("Settings", null, "SaveSettings", "GetSettings");
+        var usable = new UsableCatalogue(new[]
+        {
+            new UsableSignature(near, Array.Empty<Signature>(), "Orders", "Shop › Sales", 0),
+            new UsableSignature(far, Array.Empty<Signature>(), "Settings", "Shop › Admin", 2),
+        });
+
+        var full = usable.Describe();
+        Assert.Contains("Orders (in Shop › Sales):", full);
+        Assert.Contains("- Orders.AddOrder(index?: integer) — acts: AddOrder on Orders.", full);
+        Assert.Contains("- Orders.GetOrders(index?: integer) — reads: GetOrders on Orders.", full);
+        Assert.True(full.IndexOf("Orders.AddOrder", StringComparison.Ordinal) < full.IndexOf("Settings.SaveSettings", StringComparison.Ordinal));
+
+        // Too small for both: the far one keeps only its names, then only a count.
+        var tight = usable.Describe(full.IndexOf("Settings (in", StringComparison.Ordinal) + 70);
+        Assert.Contains("Orders.AddOrder(", tight);
+        Assert.Contains("Settings (in Shop › Admin): SaveSettings, GetSettings", tight);
+        Assert.Contains("1 more signature", usable.Describe(full.IndexOf("Settings (in", StringComparison.Ordinal) + 5));
+
+        var run = AutoLearnRun.Start(Guid.NewGuid(), Guid.NewGuid(), "https://app.example.com/", "[]", 5, null);
+        var prompt = AutoLearnEngine.AgentPrompt(run, Origins, Sample(), TimeSpan.FromMinutes(5), "Sections so far: none yet.", full);
+        Assert.Contains("Mazda functions you can use", prompt);
+        Assert.DoesNotContain("Mazda functions you can use", AutoLearnEngine.AgentPrompt(run, Origins, Sample(), TimeSpan.FromMinutes(5), ""));
+
+        // A focus does not forbid making what it needs with those functions.
+        var focused = AutoLearnRun.Start(Guid.NewGuid(), Guid.NewGuid(), "https://app.example.com/", "[]", 5, "Order details only");
+        Assert.Contains("is setting up,\n  not exploring", AutoLearnEngine.AgentPrompt(focused, Origins, Sample(), TimeSpan.FromMinutes(5), "", full).Replace("\r", ""));
+        Assert.DoesNotContain("is setting up", AutoLearnEngine.AgentPrompt(focused, Origins, Sample(), TimeSpan.FromMinutes(5), ""));
     }
 }

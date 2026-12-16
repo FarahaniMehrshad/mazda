@@ -26,8 +26,7 @@ public sealed class PlanInterpreter(IScriptRunner runner) : IPlanInterpreter
 {
     public async Task<ExecutionEnvelope> ExecuteAsync(
         Guid runId,
-        Signature signature,
-        IReadOnlyList<Signature>? dependencies,
+        RunScope scope,
         Plan plan,
         GatheredState state,
         CdpTarget target,
@@ -47,7 +46,7 @@ public sealed class PlanInterpreter(IScriptRunner runner) : IPlanInterpreter
                 Plan: plan);
         }
 
-        var harness = FunctionHarnessBuilder.BuildExecuteHarness(signature, dependencies, plan, target);
+        var harness = FunctionHarnessBuilder.BuildExecuteHarness(scope, plan, target);
 
         RunnerCompletion completion;
         try

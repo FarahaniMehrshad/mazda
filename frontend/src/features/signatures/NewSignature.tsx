@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { TopBar } from "@/shared/components/TopBar";
 import { ScreenShell, BtnPrimary, BtnGhost, Pill } from "@/shared/components/Primitives";
 import { ApiError } from "@/shared/api/client";
@@ -9,6 +9,12 @@ import { useSaveSignature, useUpdateSignatureDescription } from "./api";
 
 const MAX_NAME_CHARS = 80;
 const MAX_DESCRIPTION_CHARS = 50_000;
+
+/** The workspace a new signature goes in (`?workspace=<id>`), or null for the top of the shelf. */
+export function useNewSignatureWorkspace(): string | null {
+  const [params] = useSearchParams();
+  return params.get("workspace") || null;
+}
 
 /** The first thing a new signature asks: how the author wants to work. */
 export function ModeChooser({ onPick }: { onPick: (mode: SignatureMode) => void }) {
@@ -108,6 +114,7 @@ function ModeCard({
 /** AutoPilot needs only a name and, if the author likes, what the app is for. */
 export function AutoPilotCreate({ onBack }: { onBack: () => void }) {
   const navigate = useNavigate();
+  const workspaceId = useNewSignatureWorkspace();
   const save = useSaveSignature();
   const updateDescription = useUpdateSignatureDescription();
   const [name, setName] = useState("");
@@ -122,7 +129,7 @@ export function AutoPilotCreate({ onBack }: { onBack: () => void }) {
     if (trimmed.length > MAX_NAME_CHARS) return setErr(`The name is too long (at most ${MAX_NAME_CHARS} characters).`);
     if (description.length > MAX_DESCRIPTION_CHARS) return setErr("The description is too long.");
     try {
-      const sig = await save.mutateAsync({ name: trimmed, source: "recorded", type: "component", elements: [], mode: "AutoPilot" });
+      const sig = await save.mutateAsync({ name: trimmed, source: "recorded", type: "component", elements: [], mode: "AutoPilot", workspaceId });
       if (description.trim()) await updateDescription.mutateAsync({ id: sig.id, description: description.trim() });
       navigate(`/signatures/${sig.id}/learn`);
     } catch (e) {

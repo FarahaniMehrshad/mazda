@@ -122,6 +122,12 @@ public class AutoPilotTests
         Assert.Contains(Used, applied);
         Assert.DoesNotContain(NeverUsed, applied);
         Assert.False(kit.Learning.IsLearning(rec.Id));
+
+        // The page shows what was done, step by step, for a while after.
+        var steps = kit.Learning.StepsOf(rec.Id)!;
+        Assert.Equal(new[] { "read", "understand", "add" }, steps.Select(s => s.Key));
+        Assert.All(steps, s => { Assert.NotNull(s.EndedAt); Assert.False(s.Failed); });
+        Assert.Contains("1 new part", steps[^1].Detail);
     }
 
     [Fact]
@@ -172,6 +178,8 @@ public class AutoPilotTests
         Assert.Null(rec.AppliedAt);
         Assert.Contains("could not be read", rec.LearnError);
         Assert.Empty(kit.Replaced);
+        var failedStep = Assert.Single(kit.Learning.StepsOf(rec.Id)!, s => s.Failed);
+        Assert.Equal("add", failedStep.Key);
     }
 
     [Fact]

@@ -22,6 +22,7 @@ public static class DependencyInjection
         services.AddScoped<ISignatureRepository, SignatureRepository>();
         services.AddScoped<IGenerationRepository, GenerationRepository>();
         services.AddScoped<IMcpToolRepository, McpToolRepository>();
+        services.AddScoped<IWorkspaceRepository, WorkspaceRepository>();
         services.AddScoped<IUserSettingsRepository, UserSettingsRepository>();
         services.AddScoped<ILlmSettingsRepository, LlmSettingsRepository>();
         services.AddScoped<IRecordingRepository, RecordingRepository>();
@@ -57,6 +58,7 @@ public static class DependencyInjection
         services.AddSingleton<IFunctionCatalogueGenerator, LlmFunctionCatalogueGenerator>();
         services.AddSingleton<IFunctionFixer, LlmFunctionFixer>();
         services.AddSingleton<IPlanGenerator, LlmPlanGenerator>();
+        services.AddSingleton<IScopeSelector, LlmScopeSelector>();
         services.AddSingleton<IRecordingAnalyzer, LlmRecordingAnalyzer>();
         // "Learn automatically": the task proposer, and Claude Code doing the tasks through the bridge.
         services.AddSingleton<Mazda.Application.Modules.AutoLearn.IBrowserAgent, CliBridgeAgent>();

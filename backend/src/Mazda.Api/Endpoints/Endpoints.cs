@@ -11,6 +11,7 @@ using Mazda.Application.Modules.Recordings;
 using Mazda.Application.Modules.Signatures;
 using Mazda.Application.Modules.AutoLearn;
 using Mazda.Application.Modules.Validation;
+using Mazda.Application.Modules.Workspaces;
 using Mazda.Infrastructure.Llm;
 
 namespace Mazda.Api.Endpoints;
@@ -74,6 +75,10 @@ public static class Endpoints
         sigs.MapPatch("/{id:guid}/mode", async (Guid id, [FromBody] ModeBody body, ISender s) =>
             (await s.Send(new SetSignatureModeCommand(id, body.Mode ?? ""))).ToHttp());
 
+        // Put the signature in a workspace (or at the top of the shelf with null).
+        sigs.MapPatch("/{id:guid}/workspace", async (Guid id, [FromBody] WorkspaceRefBody body, ISender s) =>
+            (await s.Send(new MoveSignatureToWorkspaceCommand(id, body.WorkspaceId))).ToHttp());
+
         sigs.MapPost("/analyze", async ([FromBody] AnalyzeComponentCommand cmd, ISender s) =>
             (await s.Send(cmd)).ToHttp());
 
@@ -127,6 +132,14 @@ public static class Endpoints
 
         sigs.MapPost("/{id:guid}/functions/generate", async (Guid id, ISender s) =>
             (await s.Send(new GenerateFunctionCatalogueCommand(id))).ToHttp());
+
+        // The functions other signatures of the app already have, which learning reuses.
+        sigs.MapGet("/{id:guid}/usable-functions", async (Guid id, ISender s) =>
+            (await s.Send(new Mazda.Application.Modules.Workspaces.GetUsableFunctionsQuery(id))).ToHttp());
+
+        // The steps of the build above while its request waits (and for a few minutes after).
+        sigs.MapGet("/{id:guid}/functions/generate/progress", async (Guid id, ISender s) =>
+            (await s.Send(new GetCatalogueProgressQuery(id))).ToHttp());
 
         // Hand-authored / hand-tuned function CRUD. Sits alongside the
         // generator so authors can add a helper the LLM missed, tweak a
@@ -189,6 +202,24 @@ public static class Endpoints
         //                          SSE stream at .../execution/stream
         //                          carries __MZ_EVENT__ lines per step.
         //                          Returns the running DTO immediately.
+        // ── Workspaces: folders of signatures, one per section of an app ──
+        var wss = app.MapGroup("/api/workspaces").RequireAuthorization().WithTags("Workspaces");
+
+        wss.MapGet("/", async (ISender s) =>
+            (await s.Send(new ListWorkspacesQuery())).ToHttp());
+        wss.MapPost("/", async (CreateWorkspaceCommand cmd, ISender s) =>
+            (await s.Send(cmd)).ToHttp());
+        wss.MapPut("/{id:guid}", async (Guid id, [FromBody] WorkspaceBody body, ISender s) =>
+            (await s.Send(new UpdateWorkspaceCommand(id, body.Name ?? "", body.Description))).ToHttp());
+        wss.MapPatch("/{id:guid}/parent", async (Guid id, [FromBody] WorkspaceParentBody body, ISender s) =>
+            (await s.Send(new MoveWorkspaceCommand(id, body.ParentId))).ToHttp());
+        // Its signatures and child workspaces move up to its parent; nothing is lost.
+        wss.MapDelete("/{id:guid}", async (Guid id, ISender s) =>
+            (await s.Send(new DeleteWorkspaceCommand(id))).ToHttp());
+        // Every function a run of this workspace can use, grouped by workspace and signature.
+        wss.MapGet("/{id:guid}/catalogue", async (Guid id, ISender s) =>
+            (await s.Send(new GetWorkspaceCatalogueQuery(id))).ToHttp());
+
         var gens = app.MapGroup("/api/generations").RequireAuthorization().WithTags("Generations");
 
         gens.MapGet("/recent", async ([FromQuery] int? take, ISender s) =>
@@ -214,8 +245,9 @@ public static class Endpoints
         gens.MapPost("/{id:guid}/stop", async (Guid id, ISender s) =>
             (await s.Send(new StopRunCommand(id))).ToHttp());
         // Planning answers in its own request, so it is found by signature.
-        gens.MapPost("/plan/stop", async ([FromQuery] Guid signature, ISender s) =>
-            (await s.Send(new StopPlanCommand(signature))).ToHttp());
+        // Stop the planning on a signature (?signature=) or a workspace (?workspace=).
+        gens.MapPost("/plan/stop", async ([FromQuery] Guid? signature, [FromQuery] Guid? workspace, ISender s) =>
+            (await s.Send(new StopPlanCommand(signature ?? workspace ?? Guid.Empty))).ToHttp());
 
         // Where the time went: one trace, or the traces about a subject (function, generation, validation run).
         var traces = app.MapGroup("/api/traces").RequireAuthorization().WithTags("Traces");
@@ -459,6 +491,9 @@ public static class Endpoints
     public record FlowsBody(string FlowsJson);
     public record DescriptionBody(string? Description);
     public record ModeBody(string? Mode);
+    public record WorkspaceRefBody(Guid? WorkspaceId);
+    public record WorkspaceBody(string? Name, string? Description);
+    public record WorkspaceParentBody(Guid? ParentId);
     public record RelationshipsBody(string GraphJson);
     public record AddDependencyBody(Guid DependsOnId);
     // Args travel as a JSON *string* rather than a bound object: the shape is

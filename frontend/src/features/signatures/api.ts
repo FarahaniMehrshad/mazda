@@ -10,6 +10,8 @@ export interface SaveSignatureInput {
   elements: SignatureElementDto[];
   /** Only read when creating. */
   mode?: SignatureMode;
+  /** Only read when creating: the workspace to put it in. */
+  workspaceId?: string | null;
 }
 
 export const signatureApi = {
@@ -18,8 +20,8 @@ export const signatureApi = {
   create: (body: SaveSignatureInput) => api.post<SignatureDto>("/api/signatures/", body),
   update: (id: string, body: SaveSignatureInput) => api.put<SignatureDto>(`/api/signatures/${id}`, body),
   remove: (id: string) => api.del<void>(`/api/signatures/${id}`),
-  analyze: (fileName: string, source: string, description?: string, name?: string) =>
-    api.post<SignatureDto>("/api/signatures/analyze", { fileName, source, description, name }),
+  analyze: (fileName: string, source: string, description?: string, name?: string, workspaceId?: string | null) =>
+    api.post<SignatureDto>("/api/signatures/analyze", { fileName, source, description, name, workspaceId }),
   generateFlows: (id: string) =>
     api.post<SignatureDto>(`/api/signatures/${id}/flows/generate`, {}),
   saveFlows: (id: string, flowsJson: string) =>
@@ -101,9 +103,12 @@ export function useDeleteSignature() {
 export function useAnalyzeComponent() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ fileName, source, description, name }: { fileName: string; source: string; description?: string; name?: string }) =>
-      signatureApi.analyze(fileName, source, description, name),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["signatures"] }),
+    mutationFn: ({ fileName, source, description, name, workspaceId }: { fileName: string; source: string; description?: string; name?: string; workspaceId?: string | null }) =>
+      signatureApi.analyze(fileName, source, description, name, workspaceId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["signatures"] });
+      qc.invalidateQueries({ queryKey: ["workspaces"] });
+    },
   });
 }
 

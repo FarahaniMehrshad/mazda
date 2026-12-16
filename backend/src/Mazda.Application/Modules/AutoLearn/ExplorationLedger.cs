@@ -47,6 +47,14 @@ public sealed class ExplorationLedger
         lock (_lock) _acted.Add(key);
     }
 
+    private readonly Dictionary<string, int> _used = new(StringComparer.Ordinal);
+
+    /// <summary>Remembers that the agent ran one of Mazda's existing functions.</summary>
+    public void Used(string qualifiedName)
+    {
+        lock (_lock) _used[qualifiedName] = _used.GetValueOrDefault(qualifiedName) + 1;
+    }
+
     /// <summary>Adds a finished section: <c>#4 [Edit dialog] Rename a todo → learned: …</c>.</summary>
     public void Finished(int ordinal, string area, string intent, int part, string outcome, string? learned, string? summary)
     {
@@ -83,6 +91,14 @@ public sealed class ExplorationLedger
             // The oldest drop out first; the count above still tells how many there were.
             if (lines.Count > MaxSectionLines) sb.AppendLine("…");
             foreach (var l in lines.Skip(Math.Max(0, lines.Count - MaxSectionLines))) sb.Append("- ").AppendLine(l);
+        }
+        List<KeyValuePair<string, int>> used;
+        lock (_lock) used = _used.ToList();
+        if (used.Count > 0)
+        {
+            sb.AppendLine();
+            sb.Append("Existing functions used so far (not recorded): ")
+              .AppendLine(string.Join(", ", used.Select(u => u.Value > 1 ? $"{u.Key} ×{u.Value}" : u.Key)));
         }
         if (untried.Count > 0)
         {

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { TopBar } from "@/shared/components/TopBar";
 import {
@@ -9,10 +10,19 @@ import {
 import { Icon } from "@/shared/icons/Icon";
 import { useSignatures, useDeleteSignature } from "./api";
 import type { SignatureDto } from "@/shared/api/types";
+import { useMoveSignature, useWorkspaces } from "@/features/workspaces/api";
+import { CardGrid, MoveTo, NewWorkspaceForm, WorkspaceCard } from "@/features/workspaces/Shelf";
 
 export function LibraryPage() {
   const navigate = useNavigate();
   const { data: signatures, isLoading, error } = useSignatures();
+  const { data: workspaces } = useWorkspaces();
+  const [creating, setCreating] = useState(false);
+
+  // The top of the shelf: workspaces with no parent, then signatures in no workspace.
+  const topWorkspaces = (workspaces ?? []).filter((w) => !w.parentId);
+  const loose = (signatures ?? []).filter((s) => !s.workspaceId);
+  const empty = signatures && signatures.length === 0 && topWorkspaces.length === 0;
 
   return (
     <ScreenShell>
@@ -44,21 +54,25 @@ export function LibraryPage() {
               Signatures
             </div>
             <div style={{ color: "var(--text-3)", marginTop: 4, fontSize: 13 }}>
-              Every saved lens on a component. Pick one to start a run.
+              Every saved lens on a component. Group the sections of one app in a workspace to run them together.
             </div>
           </div>
           <div style={{ display: "flex", gap: 8 }}>
-            <BtnGhost icon={Icon.search()}>Search</BtnGhost>
+            <BtnGhost icon={Icon.folder()} onClick={() => setCreating(true)}>
+              New workspace
+            </BtnGhost>
             <BtnPrimary icon={Icon.plus()} onClick={() => navigate("/signatures/new")}>
               New signature
             </BtnPrimary>
           </div>
         </div>
 
+        {creating && <NewWorkspaceForm parentId={null} onDone={() => setCreating(false)} />}
+
         {isLoading && <EmptyHint text="Reading the shelf…" />}
         {error && <EmptyHint text={`Couldn't load: ${(error as Error).message}`} tone="err" />}
 
-        {signatures && signatures.length === 0 && (
+        {empty && (
           <EmptyHint
             text="Empty shelf. Upload a component to start your first signature."
             cta={
@@ -69,27 +83,31 @@ export function LibraryPage() {
           />
         )}
 
-        {signatures && signatures.length > 0 && (
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))",
-              gap: 16,
-            }}
-          >
-            {signatures.map((s) => (
+        {topWorkspaces.length > 0 && (
+          <CardGrid title="Workspaces">
+            {topWorkspaces.map((w) => (
+              <WorkspaceCard key={w.id} ws={w} all={workspaces ?? []} />
+            ))}
+          </CardGrid>
+        )}
+
+        {loose.length > 0 && (
+          <CardGrid title={topWorkspaces.length > 0 ? "Not in a workspace" : "Signatures"}>
+            {loose.map((s) => (
               <SignatureCard key={s.id} sig={s} />
             ))}
-          </div>
+          </CardGrid>
         )}
       </div>
     </ScreenShell>
   );
 }
 
-function SignatureCard({ sig }: { sig: SignatureDto }) {
+/** A signature on the shelf or in a workspace: click to open it; it can be moved to another workspace. */
+export function SignatureCard({ sig }: { sig: SignatureDto }) {
   const navigate = useNavigate();
   const del = useDeleteSignature();
+  const move = useMoveSignature();
 
   return (
     <div
@@ -168,8 +186,14 @@ function SignatureCard({ sig }: { sig: SignatureDto }) {
         <Pill tone="orange" icon={Icon.spark(10)}>
           {sig.nodeCount} nodes
         </Pill>
+        {sig.functionCount !== undefined && <Pill>{sig.functionCount} functions</Pill>}
         <Pill>{new Date(sig.updatedAt).toLocaleDateString()}</Pill>
       </div>
+      <MoveTo
+        current={sig.workspaceId ?? null}
+        busy={move.isPending}
+        onMove={(workspaceId) => move.mutate({ signatureId: sig.id, workspaceId })}
+      />
     </div>
   );
 }
@@ -180,7 +204,7 @@ interface EmptyHintProps {
   tone?: "neutral" | "err";
 }
 
-function EmptyHint({ text, cta, tone = "neutral" }: EmptyHintProps) {
+export function EmptyHint({ text, cta, tone = "neutral" }: EmptyHintProps) {
   return (
     <div
       className="mz-glass"

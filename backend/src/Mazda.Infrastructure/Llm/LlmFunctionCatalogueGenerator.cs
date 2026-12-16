@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using OpenAI.Chat;
@@ -461,13 +462,32 @@ public class LlmFunctionCatalogueGenerator(ILlmGateway llm) : IFunctionCatalogue
         Prefer the scoped form whenever the element is conditional (edit forms,
         per-mode buttons) or when reading several fields of one item.
 
+        ── FUNCTIONS MAZDA ALREADY HAS (when the input has that block) ──
+        Other signatures of the same app were learned before and already have
+        these functions (qualified `Namespace.Function` names). At runtime the
+        planner calls them alongside yours.
+          • Do NOT write a function that does what one of them does (creating
+            the same item, opening the same section, reading the same list),
+            even when this signature's elements or recordings show how.
+          • When one of yours needs what one of them makes first, write it so it
+            starts from there, and name it in `preconditions`: "Needs a chart
+            card on the dashboard; Charts.AddChartCard adds one."
+          • A recording intent that says "Started from what Mazda's existing
+            functions did" means those steps ran outside the recording: do not
+            look for them in the episodes.
+          • Never call them from a body, and never use their selectors: selector
+            discipline is unchanged.
+
         ── OBSERVED BEHAVIOUR (when the input has an "Observed behaviour" block) ──
         Recordings of a real user operating the live UI, condensed into
         episodes: each user action with what the page did in response
         (elements that appeared / disappeared / changed, requests fired,
         URL changes, settle time). Treat it as AUTHORITATIVE for runtime
         behaviour — it beats guesses from source code, and for third-party
-        components it is often the only truth available.
+        components it is often the only truth available. An episode with
+        `brief: true` was shortened to fit (`effectCounts` instead of
+        `effects`); `omittedEpisodes` = that many last actions were left out
+        to fit, not that the recording stopped.
           • Name actions after the TASKS seen in episode sequences (e.g. the
             user clicked a combobox, an option list appeared, they clicked
             an option → one action SelectEngine(engine)). Each recording
@@ -539,7 +559,9 @@ public class LlmFunctionCatalogueGenerator(ILlmGateway llm) : IFunctionCatalogue
         Signature signature,
         IReadOnlyList<Signature>? dependencies = null,
         IReadOnlyList<string>? recordedEpisodes = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        ICatalogueProgress? progress = null,
+        IReadOnlyList<ExistingFunction>? elsewhere = null)
     {
         // Function bodies ARE Playwright TypeScript, not analysis JSON, so we
         // use the stronger GeneratorModel here — the AnalyzerModel is tuned
@@ -613,8 +635,9 @@ public class LlmFunctionCatalogueGenerator(ILlmGateway llm) : IFunctionCatalogue
         var userMsg =
             $"Produce the function catalogue for this signature. Reuse every " +
             $"selector byte-for-byte from the `elements` list.\n\n" +
-            $"{payload}{sourceBlock}{observedBlock}";
+            $"{payload}{sourceBlock}{ElsewhereBlock(elsewhere)}{observedBlock}";
 
+        progress?.Writing();
         var completion = await chat.CompleteChatSafeAsync(
             new List<ChatMessage>
             {
@@ -650,9 +673,13 @@ public class LlmFunctionCatalogueGenerator(ILlmGateway llm) : IFunctionCatalogue
         IReadOnlyList<string> Lint(GeneratedFunction f) => CatalogueBodyLint.IsAction(f.Kind)
             ? CatalogueBodyLint.Issues(f.Body, observedRequests)
             : CatalogueBodyLint.StateIssues(f.Body);
+        progress?.Written(parsed.Count(f => !CatalogueBodyLint.IsAction(f.Kind)), parsed.Count(f => CatalogueBodyLint.IsAction(f.Kind)));
         var flagged = parsed.Where(f => Lint(f).Count > 0).ToList();
+        progress?.Reviewed(flagged.Count);
         if (flagged.Count > 0)
         {
+            progress?.Fixing(flagged.Count);
+            var fixedCount = 0;
             try
             {
                 var report = string.Join("\n\n", flagged.Select(f =>
@@ -687,11 +714,13 @@ public class LlmFunctionCatalogueGenerator(ILlmGateway llm) : IFunctionCatalogue
                 var fixedFns = ParseAndValidate(LlmComponentAnalyzer.StripCodeFences(repair.TextOr("{}")))
                     .ToDictionary(f => f.Name, StringComparer.Ordinal);
                 parsed = parsed.Select(f => fixedFns.TryGetValue(f.Name, out var nf) && nf.Kind == f.Kind ? nf : f).ToList();
+                fixedCount = flagged.Count(f => parsed.First(p => p.Name == f.Name) is var now && Lint(now).Count == 0);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // Repair is best-effort; the strip below still applies.
             }
+            progress?.Fixed(fixedCount);
             parsed = parsed.Select(f =>
                 CatalogueBodyLint.IsAction(f.Kind)
                     ? (CatalogueBodyLint.Issues(f.Body).Count > 0 ? f with { Body = CatalogueBodyLint.StripTrailingUiWaits(f.Body) } : f)
@@ -763,6 +792,28 @@ public class LlmFunctionCatalogueGenerator(ILlmGateway llm) : IFunctionCatalogue
     /// system prompt so a violation on either side surfaces as one clear
     /// message rather than diverging silently.
     /// </summary>
+    public const int ElsewhereBudget = 8_000;
+
+    /// <summary>
+    /// The functions other signatures of the app already have, one line each,
+    /// nearest first, cut at <see cref="ElsewhereBudget"/> characters. Empty when none.
+    /// </summary>
+    public static string ElsewhereBlock(IReadOnlyList<ExistingFunction>? elsewhere)
+    {
+        if (elsewhere is null || elsewhere.Count == 0) return "";
+        var sb = new StringBuilder("\n\nFunctions Mazda already has elsewhere in this app " +
+            "(do not write these again; name them in preconditions when yours needs them first):\n");
+        var left = 0;
+        foreach (var f in elsewhere)
+        {
+            var line = $"- {f.QualifiedName}({f.Parameters}) [{f.Kind.ToLowerInvariant()}{(f.Where.Length > 0 ? $", in {f.Where}" : "")}]: {f.Description}\n";
+            if (sb.Length + line.Length > ElsewhereBudget) { left++; continue; }
+            sb.Append(line);
+        }
+        if (left > 0) sb.Append($"- … and {left} more, farther away in the app.\n");
+        return sb.ToString().TrimEnd('\n');
+    }
+
     private static List<GeneratedFunction> ParseAndValidate(string raw)
     {
         using var doc = JsonDocument.Parse(raw);

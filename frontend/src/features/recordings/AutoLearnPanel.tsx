@@ -24,6 +24,7 @@ import {
   inputStyle,
 } from "./LearnPage";
 import { useRecordings } from "./api";
+import { useUsableFunctions, type UsableFunctionDto } from "./autolearnApi";
 import {
   autolearnApi,
   useApplyAutoLearn,
@@ -288,6 +289,7 @@ function SetupCard({
           }}
         />
       </Field>
+      <ReusedFunctions sigId={sigId} plain={plain} />
       {!plain && (
         <Field
           label="The app's sites"
@@ -328,7 +330,7 @@ function SetupCard({
 
 interface FeedLine {
   key: string;
-  kind: "tool" | "text" | "info" | "limit" | "section" | "split";
+  kind: "tool" | "text" | "info" | "limit" | "section" | "split" | "function";
   text: string;
   ok: boolean;
 }
@@ -445,6 +447,24 @@ function RunView({
         case "run-finished":
           refresh();
           recordings.refetch();
+          break;
+        case "functions-available":
+          add({
+            key,
+            kind: "info",
+            ok: true,
+            text: `Can use ${e.count} function${e.count === 1 ? "" : "s"} Mazda already has, from ${(e.signatures ?? [])
+              .map((x: { name: string }) => x.name)
+              .join(", ")}`,
+          });
+          break;
+        case "function-run":
+          add({
+            key,
+            kind: "function",
+            ok: !!e.ok,
+            text: `used ${e.function}${e.args && e.args !== "{}" ? ` ${e.args}` : ""} (not recorded)${e.ok ? "" : ` — ${e.error ?? "failed"}`}`,
+          });
           break;
         case "covered":
           add({ key, kind: "info", ok: true, text: `Nothing left to try: ${e.reason}` });
@@ -849,6 +869,7 @@ function AgentFeed({ title, lines }: { title: string; lines: FeedLine[] }) {
     limit: "#f1d18a",
     section: "#a8e6c4",
     split: "#9cc7f0",
+    function: "#c9b6f2",
   };
   return (
     <div className="mz-glass" style={{ padding: 0, overflow: "hidden" }}>
@@ -873,11 +894,11 @@ function AgentFeed({ title, lines }: { title: string; lines: FeedLine[] }) {
           <div key={l.key} style={lineStyle}>
             <span
               style={{
-                color: l.kind === "tool" && !l.ok ? "#f0a89e" : color[l.kind],
+                color: (l.kind === "tool" || l.kind === "function") && !l.ok ? "#f0a89e" : color[l.kind],
                 fontWeight: l.kind === "section" ? 600 : 400,
               }}
             >
-              {l.kind === "tool" ? "▸ " : l.kind === "section" ? "■ " : ""}
+              {l.kind === "tool" ? "▸ " : l.kind === "section" ? "■ " : l.kind === "function" ? "ƒ " : ""}
               {l.text}
             </span>
           </div>
@@ -954,3 +975,63 @@ const lineStyle: CSSProperties = {
   whiteSpace: "pre-wrap",
   wordBreak: "break-word",
 };
+
+/**
+ * The functions other signatures of this app already have. The explorer uses
+ * them to set the page up (create what it explores) instead of learning them
+ * again, and building functions does not write them again.
+ */
+function ReusedFunctions({ sigId, plain }: { sigId: string; plain?: boolean }) {
+  const usable = useUsableFunctions(sigId);
+  const [open, setOpen] = useState(false);
+  const fns = usable.data ?? [];
+  if (fns.length === 0) return null;
+  const groups: { signature: string; path: string; fns: UsableFunctionDto[] }[] = [];
+  for (const f of fns) {
+    const g = groups.find((x) => x.signature === f.signature && x.path === f.path);
+    if (g) g.fns.push(f);
+    else groups.push({ signature: f.signature, path: f.path, fns: [f] });
+  }
+  const shown = open ? groups : groups.slice(0, 3);
+  const short = (name: string) => name.slice(name.lastIndexOf(".") + 1);
+  return (
+    <div
+      style={{
+        fontSize: 12,
+        color: "var(--text-3)",
+        lineHeight: 1.5,
+        padding: "10px 12px",
+        border: "1px solid var(--glass-stroke-2)",
+        borderRadius: 10,
+      }}
+    >
+      <div style={{ color: "var(--text-2)", marginBottom: 6 }}>
+        {plain
+          ? `Mazda already knows ${fns.length} thing${fns.length === 1 ? "" : "s"} elsewhere in this app. It uses them to get the page ready and does not learn them again:`
+          : `The explorer can use ${fns.length} function${fns.length === 1 ? "" : "s"} Mazda already has elsewhere in this app (use_function, not recorded); building functions will not write them again:`}
+      </div>
+      {shown.map((g) => (
+        <div key={`${g.path}/${g.signature}`} style={{ marginTop: 3 }}>
+          <span style={{ color: "var(--text-1)" }}>{g.signature}</span>
+          {g.path && <span style={{ color: "var(--text-4)" }}> · {g.path}</span>}
+          <span>: </span>
+          {g.fns.map((f, i) => (
+            <span key={f.name} title={f.description}>
+              {i > 0 && ", "}
+              {short(f.name)}
+            </span>
+          ))}
+        </div>
+      ))}
+      {groups.length > 3 && (
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          style={{ marginTop: 6, background: "none", border: 0, padding: 0, color: "var(--accent, #ea7028)", cursor: "pointer", fontSize: 12 }}
+        >
+          {open ? "Show fewer" : `Show all ${groups.length}`}
+        </button>
+      )}
+    </div>
+  );
+}

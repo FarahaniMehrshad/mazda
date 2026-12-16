@@ -5,7 +5,8 @@ import { TopBar } from "@/shared/components/TopBar";
 import { isAutoPilot, useSignature, useUpdateSignatureDescription } from "@/features/signatures/api";
 import { WizardBar } from "@/features/signatures/WizardBar";
 import { humanName } from "@/features/signatures/FunctionsPage";
-import { useGeneration, usePlanRun, useExecuteRun, useRunForensics, useStopPlan, useStopRun } from "./api";
+import { useGeneration, usePlanRun, useExecuteRun, useRunForensics, useStopPlan, useStopRun, type RunTarget } from "./api";
+import { pathLabel, useUpdateWorkspace, useWorkspaces } from "@/features/workspaces/api";
 import { FailureSnapshot } from "@/shared/components/FailureSnapshot";
 import type {
   GenerationDto,
@@ -14,6 +15,7 @@ import type {
   ExecutionEnvelopeBlob,
   StepResultBlob,
   StepErrorKind,
+  StoredRunScope,
 } from "@/shared/api/types";
 import { ApiError } from "@/shared/api/client";
 import { TraceLinks } from "@/features/traces/TracePage";
@@ -23,8 +25,11 @@ import { costNote, fmtInt, fmtUsd, useSubjectUsage } from "@/features/usage/api"
 /**
  * Step 8 of the wizard — Run.
  *
- * Two URL shapes:
+ * Three URL shapes:
  *   /signatures/:id/run          — fresh run against a signature
+ *   /workspaces/:id/run          — fresh run against a workspace (every
+ *                                  signature beneath it; Mazda first picks
+ *                                  the sections the request needs)
  *   /runs/:id                    — resume an existing run
  *
  * Flow:
@@ -38,17 +43,24 @@ import { costNote, fmtInt, fmtUsd, useSubjectUsage } from "@/features/usage/api"
  *   4. When SSE closes, refetch the generation for the terminal envelope.
  */
 export function RunPage() {
-  const params = useParams<{ id: string; sigId: string }>();
+  const params = useParams<{ id: string; sigId: string; wsId: string }>();
   const runId = params.id;
   const routeSigId = params.sigId;
   const navigate = useNavigate();
 
-  // Two entry paths. From /runs/:id we have the run but not the signature;
-  // load the run first, use its signatureId to fetch the signature. From
-  // /signatures/:id/run we have the sig id up front and no run yet.
+  // Entry paths. From /runs/:id we have the run but not its target; load the
+  // run first, then the signature or workspace it targets. From
+  // /signatures/:id/run or /workspaces/:id/run we have the target up front.
   const gen = useGeneration(runId);
-  const sigId = routeSigId ?? gen.data?.signatureId;
+  const wsId = params.wsId ?? gen.data?.workspaceId ?? undefined;
+  const sigId = wsId ? undefined : routeSigId ?? gen.data?.signatureId ?? undefined;
   const sig = useSignature(sigId);
+  const { data: workspaces } = useWorkspaces();
+  const ws = wsId ? workspaces?.find((w) => w.id === wsId) : undefined;
+  const updateWorkspace = useUpdateWorkspace();
+  const saveDescription = useUpdateSignatureDescription();
+  const target: RunTarget | null = wsId ? { kind: "workspace", id: wsId } : sigId ? { kind: "signature", id: sigId } : null;
+  const scope = useMemo(() => parseBlob<StoredRunScope>(gen.data?.scopeJson), [gen.data?.scopeJson]);
 
   const navCtx = sigId
     ? runId
@@ -86,13 +98,13 @@ export function RunPage() {
   }, [gen.data?.prompt, replanning]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onPlan = async () => {
-    if (!sigId) return;
+    if (!target) return;
     setErr(null);
     setStoppedNote(null);
     // A stop belongs to one planning: forget the last one's, or this Stop starts out as "Stopping…".
     stopPlan.reset();
     try {
-      const created = await plan.mutateAsync({ signatureId: sigId, prompt });
+      const created = await plan.mutateAsync({ target, prompt });
       if (created.status === "Stopped") {
         // Nothing was planned: stay here with the prompt, rather than open an empty run.
         setStoppedNote(created.failureReason || "You stopped the planning.");
@@ -109,9 +121,9 @@ export function RunPage() {
   };
 
   const onStopPlan = async () => {
-    if (!sigId) return;
+    if (!target) return;
     try {
-      await stopPlan.mutateAsync(sigId);
+      await stopPlan.mutateAsync(target);
     } catch (e) {
       // It may have just finished: the plan request's answer tells.
       if (!(e instanceof ApiError && e.status === 409)) setErr(e instanceof ApiError ? e.message : String(e));
@@ -157,8 +169,28 @@ export function RunPage() {
       */}
       <div className="mz-scroll" style={{ flex: 1, overflow: "auto" }}>
         <div style={{ padding: "40px 48px 80px", maxWidth: 1200, margin: "0 auto" }}>
-        <WizardBar sig={sig.data} step={8} ctx={navCtx} />
+        {!wsId && <WizardBar sig={sig.data} step={8} ctx={navCtx} />}
 
+        {wsId ? (
+          <div style={{ marginTop: 8 }}>
+            <button
+              onClick={() => navigate(`/workspaces/${wsId}`)}
+              style={{ background: "none", border: "none", padding: 0, cursor: "pointer", fontSize: 12, color: "var(--text-3)" }}
+            >
+              ← {pathLabel(workspaces, wsId) || "workspace"}
+            </button>
+            <div style={{ fontSize: 11, fontFamily: "var(--f-mono)", color: "var(--text-3)", letterSpacing: "0.05em", marginTop: 20 }}>
+              WORKSPACE RUN
+            </div>
+            <div style={{ fontSize: 22, fontWeight: 500, marginTop: 6 }}>
+              What should Mazda do in {ws?.name ?? scope?.name ?? "…"}?
+            </div>
+            <div style={{ fontSize: 13, color: "var(--text-3)", marginTop: 6, maxWidth: 720, lineHeight: 1.5 }}>
+              Mazda first picks the sections of this workspace your request needs, then reads them on the attached tab
+              and shows you its plan. Nothing happens on the page until you run it.
+            </div>
+          </div>
+        ) : (
         <div style={{ marginTop: 32 }}>
           <div style={{ fontSize: 11, fontFamily: "var(--f-mono)", color: "var(--text-3)", letterSpacing: "0.05em" }}>
             {auto ? "RUN" : "STEP 08 · RUN"}
@@ -173,8 +205,22 @@ export function RunPage() {
             </div>
           )}
         </div>
+        )}
 
-        <ContextPane sigId={sigId} description={sig.data?.humanDescription ?? ""} plain={auto} />
+        {wsId ? (
+          <ContextPane
+            key={`ws-${wsId}`}
+            description={ws?.description ?? ""}
+            label="about this workspace · Mazda reads this when it picks sections and plans"
+            onSave={ws ? (d) => updateWorkspace.mutateAsync({ id: ws.id, name: ws.name, description: d }) : undefined}
+          />
+        ) : (
+          <ContextPane
+            description={sig.data?.humanDescription ?? ""}
+            plain={auto}
+            onSave={sigId ? (d) => saveDescription.mutateAsync({ id: sigId, description: d }) : undefined}
+          />
+        )}
 
         <PromptPane
           prompt={prompt}
@@ -215,6 +261,7 @@ export function RunPage() {
           </div>
         )}
 
+        {scope && <SectionsPane scope={scope} />}
         {!auto && gathered && <StatePane state={gathered} />}
         {planBlob && <PlanPane plan={planBlob} plain={auto} />}
         {runId && gen.data?.executionStatus && gen.data.executionStatus !== "Idle" && (
@@ -254,13 +301,25 @@ export function RunPage() {
 // Matches the backend cap (UpdateSignatureDescriptionValidator.MaxChars).
 const MAX_DESCRIPTION_CHARS = 50_000;
 
-function ContextPane({ sigId, description, plain }: { sigId: string | undefined; description: string; plain?: boolean }) {
+function ContextPane({
+  description,
+  plain,
+  label,
+  onSave: persist,
+}: {
+  description: string;
+  plain?: boolean;
+  /** Overrides the small caption above the text. */
+  label?: string;
+  /** Saves the text; absent while the target is still loading. */
+  onSave?: (description: string) => Promise<unknown>;
+}) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(description);
   const [fileName, setFileName] = useState("");
   const [saveErr, setSaveErr] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const save = useUpdateSignatureDescription();
 
   // The signature arrives asynchronously, and a run resumed from /runs/:id
   // fetches it a beat after the page mounts. Re-seed the draft whenever the
@@ -291,14 +350,17 @@ function ContextPane({ sigId, description, plain }: { sigId: string | undefined;
   }
 
   async function onSave() {
-    if (!sigId || tooLong) return;
+    if (!persist || tooLong) return;
     setSaveErr(null);
+    setSaving(true);
     try {
-      await save.mutateAsync({ id: sigId, description: draft });
+      await persist(draft);
       setEditing(false);
       setFileName("");
     } catch (e) {
       setSaveErr(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -321,7 +383,7 @@ function ContextPane({ sigId, description, plain }: { sigId: string | undefined;
         }}
       >
         <div style={{ fontSize: 11, color: "var(--text-3)", fontFamily: "var(--f-mono)" }}>
-          {plain ? "about your app · Mazda reads this every time" : "context · passed to the planner"}
+          {label ?? (plain ? "about your app · Mazda reads this every time" : "context · passed to the planner")}
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           {editing && (
@@ -347,8 +409,8 @@ function ContextPane({ sigId, description, plain }: { sigId: string | undefined;
             {editing ? "Cancel" : description ? "Edit" : "Add context"}
           </MiniBtn>
           {editing && (
-            <MiniBtn onClick={onSave} disabled={save.isPending || tooLong || !dirty} accent>
-              {save.isPending ? "Saving…" : "Save"}
+            <MiniBtn onClick={onSave} disabled={saving || tooLong || !dirty || !persist} accent>
+              {saving ? "Saving…" : "Save"}
             </MiniBtn>
           )}
         </div>
@@ -617,6 +679,52 @@ function plainArgs(args: Record<string, unknown>): string {
 }
 
 // ── State snapshot pane ──────────────────────────────────────────────
+
+/**
+ * Workspace runs: the sections the picker chose, where each sits in the
+ * workspace, and why. Components they embed are listed as such.
+ */
+function SectionsPane({ scope }: { scope: StoredRunScope }) {
+  const byId = new Map(scope.workspaces.map((w) => [w.id, w]));
+  const names = new Map(scope.signatures.map((s) => [s.id, s.name]));
+  const where = (id: string | null) => {
+    const parts: string[] = [];
+    const seen = new Set<string>();
+    let cur = id ? byId.get(id) : undefined;
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      parts.unshift(cur.name);
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    }
+    return parts.join(" / ");
+  };
+  return (
+    <div style={{ marginTop: 28 }}>
+      <div style={{ fontSize: 11, color: "var(--text-3)", fontFamily: "var(--f-mono)", marginBottom: 8 }}>
+        sections used · {scope.signatures.length}
+      </div>
+      <div className="mz-glass" style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
+        {scope.reasoning && <div style={{ fontSize: 13, color: "var(--text-2)", lineHeight: 1.5 }}>{scope.reasoning}</div>}
+        {scope.signatures.length === 0 && (
+          <div style={{ fontSize: 13, color: "var(--text-3)" }}>No section of this workspace fits the request.</div>
+        )}
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {scope.signatures.map((s) => {
+            const usedBy = (s.usedBy ?? []).map((id) => names.get(id)).filter(Boolean);
+            const path = where(s.workspaceId);
+            return (
+              <Pill key={s.id} tone={usedBy.length > 0 && !s.workspaceId ? "neutral" : "orange"}>
+                {path ? `${path} / ` : ""}
+                {s.name}
+                {usedBy.length > 0 && !s.workspaceId ? ` (used by ${usedBy.join(", ")})` : ""}
+              </Pill>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function StatePane({ state }: { state: GatheredStateBlob }) {
   return (

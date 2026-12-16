@@ -1,3 +1,4 @@
+using Mazda.Application.Common;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using FluentValidation;
@@ -43,7 +44,15 @@ public record RecordingDto(
     /// AutoPilot: why learning from it by itself did not work; empty otherwise.
     string LearnError = "",
     /// AutoPilot: Mazda is learning from it right now (or it waits for a free slot).
-    bool Learning = false);
+    bool Learning = false,
+    /// Episodes shortened to fit the analyzer's input (see EpisodeBuilder).
+    int BriefEpisodes = 0,
+    /// The last episodes left out to fit, even in short form.
+    int OmittedEpisodes = 0,
+    /// Its episodes were cut the old way (tail dropped, count unknown): rebuilding reads all of it.
+    bool Outdated = false,
+    /// AutoPilot: the steps of learning from it, while it runs and for a while after.
+    IReadOnlyList<ProgressStepDto>? LearnSteps = null);
 
 public record RecordingEventDto(int Seq, long TMs, string Kind, string? ActionId, string PayloadJson);
 
@@ -89,7 +98,10 @@ internal static class RecordingMapper
         ParseOrigins(r.AllowedOriginsJson), r.CaptureBodies, r.MaskAllInputs,
         r.EventCount, r.ActionCount, r.Truncated, r.Error,
         !string.IsNullOrWhiteSpace(r.EpisodesJson), !string.IsNullOrWhiteSpace(r.ProposalJson),
-        r.AppliedAt, r.UseForGrounding, r.AutoLearnSectionId, r.LearnError);
+        r.AppliedAt, r.UseForGrounding, r.AutoLearnSectionId, r.LearnError,
+        BriefEpisodes: EpisodeRefresh.TopLevelCount(r.EpisodesJson, "briefEpisodes"),
+        OmittedEpisodes: EpisodeRefresh.TopLevelCount(r.EpisodesJson, "omittedEpisodes"),
+        Outdated: EpisodeRefresh.IsOutdated(r));
 
     public static IReadOnlyList<string> ParseOrigins(string json)
     {
@@ -313,7 +325,7 @@ public class ListRecordingsHandler(IRecordingRepository recordings, ICurrentUser
         if (me.UserId is null) return Result.Failure<IReadOnlyList<RecordingDto>>(Error.Validation("Not authenticated."));
         var list = await recordings.ListBySignatureAsync(q.SignatureId, me.UserId.Value, ct);
         return Result.Success<IReadOnlyList<RecordingDto>>(
-            list.Select(r => r.ToDto() with { Learning = learning.IsLearning(r.Id) }).ToList());
+            list.Select(r => r.ToDto() with { Learning = learning.IsLearning(r.Id), LearnSteps = learning.StepsOf(r.Id) }).ToList());
     }
 }
 
@@ -414,6 +426,8 @@ public class RetryLearnRecordingHandler(IRecordingRepository recordings, ISignat
             return Result.Failure<RecordingDto>(Error.Validation("Only an AutoPilot signature learns from its recordings by itself."));
         var failed = !string.IsNullOrEmpty(r.LearnError);
         r.SetLearnError(null);
+        // Learned from only the start of it, the old way: read it whole and learn again.
+        if (await EpisodeRefresh.RebuildIfOutdatedAsync(recordings, r, ct)) failed = false;
         if (!AutoPilotLearning.NeedsLearning(r))
             return Result.Failure<RecordingDto>(Error.Validation(r.AppliedAt is not null
                 ? "Mazda has already learned from this recording."
@@ -482,7 +496,8 @@ public static class RecordingAnalysis
     /// <param name="alsoKnown">Proposed earlier and not applied yet: treated as known, so not proposed again as new.</param>
     public static async Task<Result<RecordingProposalDto>> AnalyzeAsync(
         IRecordingRepository recordings, ISignatureRepository signatures, IRecordingAnalyzer analyzer, IUnitOfWork uow,
-        Guid owner, AnalyzeSignatureRecordingsCommand cmd, IReadOnlyList<ProposedElement>? alsoKnown, CancellationToken ct)
+        Guid owner, AnalyzeSignatureRecordingsCommand cmd, IReadOnlyList<ProposedElement>? alsoKnown, CancellationToken ct,
+        IAnalysisProgress? progress = null)
     {
         var sig = await signatures.FindByIdAsync(cmd.SignatureId, owner, ct);
         if (sig is null) return Result.Failure<RecordingProposalDto>(Error.NotFound("Signature"));
@@ -498,6 +513,12 @@ public static class RecordingAnalysis
                 cmd.RecordingIds is { Count: 1 }
                     ? "This recording isn't Completed or captured no interactions."
                     : "No completed recordings with interactions to analyze."));
+
+        // Recordings cut the old way (their end dropped) are read whole again.
+        var rebuilt = false;
+        foreach (var r in picked)
+            rebuilt |= await EpisodeRefresh.RebuildIfOutdatedAsync(recordings, r, ct);
+        if (rebuilt) await uow.SaveChangesAsync(ct);
 
         // Total prompt budget: each session is ≤60k chars of episodes, so
         // "analyze all" over many sessions would overflow the model's context.
@@ -531,6 +552,7 @@ public static class RecordingAnalysis
         try
         {
             LlmUsageContext.SetSubject(LlmUsageKinds.RecordingAnalysis, sig.Id, $"{sig.Name}: analyze recordings");
+            progress?.Asking(picked.Sum(r => EpisodeRefresh.EpisodeCount(r.EpisodesJson)));
             result = await analyzer.AnalyzeAsync(
                 sig,
                 picked.Select(r => new RecordedSessionInput(r.Id, r.LabelIsAuto ? "" : r.Label, r.Intent, r.EpisodesJson)).ToList(),
@@ -547,11 +569,14 @@ public static class RecordingAnalysis
             return Result.Failure<RecordingProposalDto>(Error.External($"Recording analyzer failed: {ExceptionMessage.Describe(ex)}"));
         }
 
+        progress?.Answered(result.Elements.Count, FlowEdgeCount(result.FlowsJson));
         var recordedKnown = sig.Elements
             .Where(e => e.Origin == Mazda.Domain.Modules.Signatures.ElementOrigin.Recorded)
             .Select(e => e.ElementSelector).ToHashSet(StringComparer.Ordinal);
         var validated = ProposalValidator.Validate(result, picked.Select(r => r.EpisodesJson), known, recordedKnown)
             with { SessionIds = picked.Select(r => r.Id).ToList(), Fresh = cmd.Fresh };
+        var confirmed = validated.Elements.Count(e => !e.Untried);
+        progress?.Checked(confirmed, Math.Max(0, result.Elements.Count - confirmed));
         if (skipped > 0)
             validated = validated with
             {
@@ -568,6 +593,13 @@ public static class RecordingAnalysis
         host.SetProposal(JsonSerializer.Serialize(validated));
         await uow.SaveChangesAsync(ct);
         return Result.Success(ProposalValidator.ToDto(host.Id, validated, known));
+    }
+
+    /// <summary>Transitions in a flow graph ({ nodes, edges }); 0 when it does not parse.</summary>
+    internal static int FlowEdgeCount(string flowsJson)
+    {
+        try { return ((System.Text.Json.Nodes.JsonNode.Parse(flowsJson) as System.Text.Json.Nodes.JsonObject)?["edges"] as System.Text.Json.Nodes.JsonArray)?.Count ?? 0; }
+        catch (JsonException) { return 0; }
     }
 }
 

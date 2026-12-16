@@ -18,9 +18,13 @@ public sealed record EpisodeBuildResult(string Json, int EpisodeCount, int Actio
 /// <code>
 /// { startUrl, origins, targets: [{best, role, name, hits, candidates}],
 ///   episodes: [{ i, t, action, value?, key?, target, dest?, urlBefore, urlAfter?,
-///                effects: {appeared, disappeared, changed, text}, network, settleMs, count? }],
-///   background: [{method, path, count}], warnings, ambientMutations }
+///                effects: {appeared, disappeared, changed, text, more?}, network, settleMs, count? }],
+///   background: [{method, path, count}], warnings, ambientMutations,
+///   briefEpisodes?, omittedEpisodes?, episodesTruncated? }
 /// </code>
+/// Past the budget, episodes are cut to a short form (<c>brief: true</c>,
+/// <c>effectCounts</c> instead of <c>effects</c>); only when even that does not
+/// fit are the last ones left out, counted in <c>omittedEpisodes</c>.
 /// Pure — no I/O — so it can be unit tested and re-run over stored events.
 /// </summary>
 public static class EpisodeBuilder
@@ -356,8 +360,18 @@ public static class EpisodeBuilder
     /// <summary>
     /// Progressively drops detail until the document fits: bodies first (big,
     /// least structural), then long effect lists, then extra selector
-    /// candidates, then episodes that show no effect, finally the tail.
+    /// candidates, then repeats are cut down to a short form, then episodes
+    /// that show no effect go, then the other episodes are cut down from the
+    /// end. Whole actions are left out only when even the short forms do not
+    /// fit, and the document then says how many (<c>omittedEpisodes</c>), so
+    /// nobody reads it as the recording having stopped.
     /// </summary>
+    /// <remarks>
+    /// The short form came from a recording of 64 "add chart" clicks: each
+    /// mounted a whole chart card, so each episode was 3–6k characters, and
+    /// cutting the tail kept only the first 11 actions. The analyzer then told
+    /// the user the recording had stopped after the 4th chart.
+    /// </remarks>
     private static bool FitBudget(JsonObject doc, int budget)
     {
         int Size() => doc.ToJsonString(Compact).Length;
@@ -375,8 +389,11 @@ public static class EpisodeBuilder
         {
             if (ep["effects"] is JsonObject fx)
             {
+                // How many each list lost, so counts stay true (`more`).
+                var more = new JsonObject();
                 foreach (var key in new[] { "appeared", "disappeared", "changed", "text", "itemChanges" })
-                    if (fx[key] is JsonArray arr) TrimArray(arr, 8);
+                    if (fx[key] is JsonArray arr && arr.Count > 8) { more[key] = arr.Count - 8; TrimArray(arr, 8); }
+                if (more.Count > 0) fx["more"] = more;
                 foreach (var a in (fx["appeared"] as JsonArray)?.OfType<JsonObject>() ?? Enumerable.Empty<JsonObject>())
                     if (a["outline"] is JsonArray ol) TrimArray(ol, 8);
             }
@@ -402,29 +419,120 @@ public static class EpisodeBuilder
         foreach (var t in (doc["targets"] as JsonArray)!) ThinTarget(t);
         if (Size() <= budget) return true;
 
-        // 4. Episodes with no observable effect (except value-carrying ones).
+        // 4. Repeats in short form: a later action on an element (or list
+        //    item) already shown in full twice says little new in full.
+        var seen = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var ep in episodes.OfType<JsonObject>())
+        {
+            var key = RepeatKey(ep);
+            if (key is null) continue;
+            var n = seen.GetValueOrDefault(key);
+            seen[key] = n + 1;
+            if (n >= 2) Brief(ep);
+        }
+        if (Size() <= budget) return Finish(doc, false);
+
+        // 5. Episodes with no observable effect (except value-carrying ones).
         for (var i = episodes.Count - 1; i >= 0; i--)
         {
             if (episodes[i] is not JsonObject ep) continue;
             var a = Str(ep["action"]);
             if (a is "fill" or "select" or "navigate") continue;
-            if (ep["effects"] is null && ep["network"] is null && ep["urlAfter"] is null)
+            if (ep["effects"] is null && ep["effectCounts"] is null && ep["network"] is null && ep["urlAfter"] is null)
                 episodes.RemoveAt(i);
         }
-        if (Size() <= budget) return true;
+        if (Size() <= budget) return Finish(doc, false);
 
-        // 5. Drop the tail until it fits. Measure once and subtract each
-        //    episode's own size (+1 for its separating comma) instead of
-        //    re-serializing the whole document per removal.
+        // 6. Every other episode in short form, from the end backwards: the
+        //    start of a recording usually shows how things begin, so it stays
+        //    in full longest. Sizes are tracked by difference, not re-measured.
         var size = Size();
+        for (var i = episodes.Count - 1; i >= 0 && size > budget; i--)
+        {
+            if (episodes[i] is not JsonObject ep || ep["brief"] is not null) continue;
+            var before = ep.ToJsonString(Compact).Length;
+            Brief(ep);
+            size -= before - ep.ToJsonString(Compact).Length;
+        }
+        if (size <= budget) return Finish(doc, false);
+
+        // 7. Leave out the tail until it fits, and say so.
+        var total = episodes.Count;
         while (episodes.Count > 1 && size > budget)
         {
             var last = episodes[^1];
             size -= (last?.ToJsonString(Compact).Length ?? 4) + 1;
             episodes.RemoveAt(episodes.Count - 1);
         }
-        doc["episodesTruncated"] = true;
+        doc["omittedEpisodes"] = total - episodes.Count;
+        return Finish(doc, true);
+    }
+
+    /// <summary>Records what fitting did; always true (the document was changed).</summary>
+    private static bool Finish(JsonObject doc, bool omitted)
+    {
+        var briefs = (doc["episodes"] as JsonArray)!.OfType<JsonObject>().Count(e => e["brief"] is not null);
+        if (briefs > 0) doc["briefEpisodes"] = briefs;
+        if (omitted) doc["episodesTruncated"] = true;
         return true;
+    }
+
+    /// <summary>What makes a later episode a repeat: the same action on the same element or list.</summary>
+    private static string? RepeatKey(JsonObject ep)
+    {
+        if (ep["target"] is not JsonObject t) return null;
+        var on = (t["collection"] as JsonObject)?["item"] is { } item ? Str(item) : Str(t["best"]);
+        return on is null ? null : $"{Str(ep["action"])}|{on}";
+    }
+
+    /// <summary>Most effect detail kept in a short-form episode.</summary>
+    internal const int BriefNetwork = 3;
+
+    /// <summary>
+    /// Cuts an episode down to what identifies the action and the size of what
+    /// it did: the action and its values, the target's selectors and place in
+    /// its list, effect counts (<c>effectCounts</c>, replacing <c>effects</c>)
+    /// and the first requests without timings or bodies.
+    /// </summary>
+    internal static void Brief(JsonObject ep)
+    {
+        static JsonObject? ShortTarget(JsonNode? n)
+        {
+            if (n is not JsonObject t) return null;
+            var o = new JsonObject();
+            foreach (var k in new[] { "best", "tag", "role", "name" }) CopyIf(t, o, k);
+            if (t["candidates"] is JsonArray c)
+                o["candidates"] = new JsonArray(c.Take(2).Select(x => x?.DeepClone()).ToArray());
+            if (t["collection"] is JsonObject col)
+            {
+                var sc = new JsonObject();
+                foreach (var k in new[] { "item", "count", "index", "inner" }) CopyIf(col, sc, k);
+                o["collection"] = sc;
+            }
+            return o;
+        }
+
+        if (ShortTarget(ep["target"]) is { } st) ep["target"] = st;
+        if (ShortTarget(ep["dest"]) is { } sd) ep["dest"] = sd;
+        if (ep["effects"] is JsonObject fx)
+        {
+            var more = fx["more"] as JsonObject;
+            var counts = new JsonObject();
+            foreach (var kv in fx)
+                if (kv.Value is JsonArray arr && arr.Count > 0) counts[kv.Key] = arr.Count + (Int(more?[kv.Key]) ?? 0);
+            ep.Remove("effects");
+            if (counts.Count > 0) ep["effectCounts"] = counts;
+        }
+        if (ep["network"] is JsonArray net)
+            ep["network"] = new JsonArray(net.Take(BriefNetwork).OfType<JsonObject>().Select(n =>
+            {
+                var o = new JsonObject();
+                foreach (var k in new[] { "method", "path", "status", "error" }) CopyIf(n, o, k);
+                return (JsonNode?)o;
+            }).ToArray());
+        ep.Remove("urlBefore");
+        ep.Remove("settleMs");
+        ep["brief"] = true;
     }
 
     private static void TrimArray(JsonArray arr, int max)

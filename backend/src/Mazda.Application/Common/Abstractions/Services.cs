@@ -172,11 +172,40 @@ public interface IFunctionCatalogueGenerator
     /// action, which requests fire) — and the only grounding when the
     /// signature has no source code.
     /// </param>
+    /// <param name="elsewhere">
+    /// Functions other signatures of the app already have (nearest first). The
+    /// catalogue must not do again what one of them does; it names them in
+    /// preconditions instead.
+    /// </param>
     Task<FunctionCatalogueResult> GenerateAsync(
         Signature signature,
         IReadOnlyList<Signature>? dependencies = null,
         IReadOnlyList<string>? recordedEpisodes = null,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        ICatalogueProgress? progress = null,
+        IReadOnlyList<ExistingFunction>? elsewhere = null);
+}
+
+/// <summary>A function another signature of the app already has, as the catalogue generator sees it.</summary>
+/// <param name="Where">The workspace path of its signature.</param>
+public sealed record ExistingFunction(string QualifiedName, string Kind, string Description, string Parameters, string Where);
+
+/// <summary>
+/// Moments of building a catalogue a caller can follow (the page's steps).
+/// Optional: generation works the same without it.
+/// </summary>
+public interface ICatalogueProgress
+{
+    /// <summary>The AI starts writing the functions.</summary>
+    void Writing();
+    /// <summary>The AI wrote them: how many read the page and how many act on it.</summary>
+    void Written(int state, int actions);
+    /// <summary>Each body was checked against the rules; this many break one.</summary>
+    void Reviewed(int flagged);
+    /// <summary>The AI starts rewriting the flagged functions.</summary>
+    void Fixing(int count);
+    /// <summary>This many of them came back fixed.</summary>
+    void Fixed(int count);
 }
 
 /// <summary>
@@ -410,9 +439,9 @@ public interface ICdpClient
 
 public interface IStateGatherer
 {
+    /// <summary>Runs every state function in <paramref name="scope"/> once and merges the returns.</summary>
     Task<GatheredState> GatherAsync(
-        Signature signature,
-        IReadOnlyList<Signature>? dependencies,
+        RunScope scope,
         CdpTarget target,
         CancellationToken ct = default);
 }
@@ -464,14 +493,36 @@ public interface IFunctionTester
 public interface IPlanGenerator
 {
     Task<PlanGenerationResult> GeneratePlanAsync(
-        Signature signature,
-        IReadOnlyList<Signature>? dependencies,
+        RunScope scope,
         GatheredState state,
         string userPrompt,
         CancellationToken ct = default);
 }
 
 public record PlanGenerationResult(Plan Plan, int TokensUsed);
+
+/// <summary>
+/// Which signatures of a workspace run a request needs. <see cref="Namespaces"/>
+/// are the picked signatures' namespaces in the scope; empty means the request
+/// cannot be done with this workspace, and <see cref="Reasoning"/> says why.
+/// </summary>
+public record ScopeSelection(IReadOnlyList<string> Namespaces, string? Reasoning, int TokensUsed);
+
+/// <summary>
+/// The section picker of a workspace run. One small LLM call that reads only
+/// names and descriptions (workspaces, signatures, functions), never schemas,
+/// bodies or page state, and picks the signatures the request needs. Gather
+/// and plan then run on those alone, keeping the planner's scope narrow.
+/// </summary>
+public interface IScopeSelector
+{
+    Task<ScopeSelection> SelectAsync(
+        RunScope scope,
+        string userPrompt,
+        string? pageUrl,
+        string? pageTitle,
+        CancellationToken ct = default);
+}
 
 /// <summary>
 /// Executes a <see cref="Plan"/> against the connected browser. Streams
@@ -488,8 +539,7 @@ public interface IPlanInterpreter
 {
     Task<ExecutionEnvelope> ExecuteAsync(
         Guid runId,
-        Signature signature,
-        IReadOnlyList<Signature>? dependencies,
+        RunScope scope,
         Plan plan,
         GatheredState state,
         CdpTarget target,

@@ -3,6 +3,7 @@ import { api } from "@/shared/api/client";
 import type {
   FunctionFixProposalDto,
   FunctionTestResultDto,
+  ProgressStepDto,
   SignatureFunctionDto,
 } from "@/shared/api/types";
 
@@ -26,6 +27,8 @@ export const functionsApi = {
     api.get<SignatureFunctionDto[]>(`/api/signatures/${sigId}/functions`),
   generate: (sigId: string) =>
     api.post<SignatureFunctionDto[]>(`/api/signatures/${sigId}/functions/generate`, {}),
+  generateProgress: (sigId: string) =>
+    api.get<ProgressStepDto[]>(`/api/signatures/${sigId}/functions/generate/progress`),
   create: (sigId: string, input: FunctionInput) =>
     api.post<SignatureFunctionDto>(`/api/signatures/${sigId}/functions`, input),
   update: (sigId: string, fnId: string, input: FunctionInput) =>
@@ -86,6 +89,27 @@ export function useGenerateFunctions(sigId: string | undefined) {
     onSuccess: (data) => {
       qc.setQueryData(["signature-functions", sigId], data);
     },
+  });
+}
+
+/** A build whose last step has not ended is still running on the server. */
+export function buildRunning(steps: ProgressStepDto[] | undefined): boolean {
+  const last = steps?.[steps.length - 1];
+  return !!last && !last.endedAt;
+}
+
+/**
+ * The steps of this signature's function build: read once, then polled while
+ * `building` (this page's request waits) or while the server says a build
+ * runs (the page was reloaded mid-build).
+ */
+export function useBuildProgress(sigId: string | undefined, building: boolean) {
+  return useQuery({
+    queryKey: ["build-progress", sigId],
+    queryFn: () => functionsApi.generateProgress(sigId!),
+    enabled: !!sigId,
+    refetchInterval: (q) => (building || buildRunning(q.state.data) ? 1500 : false),
+    refetchIntervalInBackground: true,
   });
 }
 

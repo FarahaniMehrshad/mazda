@@ -21,6 +21,10 @@ public static class DependencyInjection
         // by level, used by generation use cases to merge dep elements into
         // the LLM context.
         services.AddScoped<IEffectiveSignatureResolver, EffectiveSignatureResolver>();
+        services.AddScoped<Mazda.Application.Modules.Workspaces.WorkspaceScopeResolver>();
+        services.AddScoped<Mazda.Application.Modules.Workspaces.WorkspaceNeighbours>();
+        services.AddScoped<Mazda.Application.Modules.Workspaces.RunScopeLoader>();
+        services.AddScoped<Mazda.Application.Modules.Mcp.McpTargets>();
         // "Learn automatically": the runs live in this process, and the MCP tools the agent drives the tab with.
         services.AddSingleton<Mazda.Application.Modules.AutoLearn.AutoLearnLive>();
         services.AddSingleton<Mazda.Application.Common.Usage.SubscriptionUsageMonitor>();
@@ -33,6 +37,7 @@ public static class DependencyInjection
         services.AddSingleton<Mazda.Application.Modules.Validation.ValidationToolbox>();
         // AutoPilot: learning from each recording by itself, in the background.
         services.AddSingleton<Mazda.Application.Modules.Recordings.AutoPilotLearning>();
+        services.AddSingleton<Mazda.Application.Modules.Signatures.CatalogueBuilds>();
         return services;
     }
 }

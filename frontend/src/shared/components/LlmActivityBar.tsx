@@ -44,6 +44,42 @@ export function formatElapsed(seconds: number): string {
   return `${m} min ${String(s % 60).padStart(2, "0")} s`;
 }
 
+// Purposes a page shows progress for itself (counted, since pages can nest).
+// The card leaves those calls out so the same wait is not shown twice.
+const shownByPage = new Map<string, number>();
+const listeners = new Set<() => void>();
+
+/**
+ * While mounted, the activity card leaves out calls with these purposes: the
+ * page shows their progress itself, step by step.
+ */
+export function useShowsOwnProgress(purposes: string[]) {
+  const key = purposes.join("|");
+  useEffect(() => {
+    const list = key.split("|").filter(Boolean);
+    for (const p of list) shownByPage.set(p, (shownByPage.get(p) ?? 0) + 1);
+    listeners.forEach((l) => l());
+    return () => {
+      for (const p of list) {
+        const n = (shownByPage.get(p) ?? 1) - 1;
+        if (n > 0) shownByPage.set(p, n);
+        else shownByPage.delete(p);
+      }
+      listeners.forEach((l) => l());
+    };
+  }, [key]);
+}
+
+function useShownByPage(): ReadonlySet<string> {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const l = () => bump((n) => n + 1);
+    listeners.add(l);
+    return () => void listeners.delete(l);
+  }, []);
+  return new Set(shownByPage.keys());
+}
+
 function useLlmActivity() {
   const { user } = useAuth();
   // Poll fast while the page waits on a request (that is when a call starts),
@@ -70,14 +106,18 @@ function useLlmActivity() {
  * that says "Building functions…" looks stuck.
  */
 export function LlmActivityBar() {
-  const { data, mutating } = useLlmActivity();
-  const live = (data ?? []).filter((c) => !c.endedAt);
+  const { data: all, mutating: anyMutating } = useLlmActivity();
+  const covered = useShownByPage();
+  const data = (all ?? []).filter((c) => !covered.has(c.purpose));
+  // A page that shows its own progress also covers the pause between its calls.
+  const mutating = anyMutating && covered.size === 0;
+  const live = data.filter((c) => !c.endedAt);
   const [now, setNow] = useState(() => Date.now());
   // Between two calls of one job (building functions writes them, then
   // checks them) nothing is open for a moment; while the page's request is
   // still waiting, say so instead of letting the card flicker away.
   const between = live.length === 0 && mutating
-    && (data ?? []).some((c) => c.endedAt && now - Date.parse(c.endedAt) < 20_000);
+    && data.some((c) => c.endedAt && now - Date.parse(c.endedAt) < 20_000);
 
   useEffect(() => {
     if (live.length === 0 && !mutating) return;

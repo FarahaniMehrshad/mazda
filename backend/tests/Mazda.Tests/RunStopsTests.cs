@@ -1,6 +1,7 @@
 using Mazda.Application.Common.Abstractions;
 using Mazda.Application.Common.Tracing;
 using Mazda.Application.Modules.Generations;
+using Mazda.Application.Modules.Workspaces;
 using Mazda.Domain.Modules.Generations;
 using Mazda.Domain.Modules.Identity;
 using Mazda.Domain.Modules.Signatures;
@@ -22,10 +23,14 @@ public class RunStopsTests
         var asked = new TaskCompletionSource();
         var stops = new RunStops();
 
+        var sigs = Fake.Of<ISignatureRepository>((m, a) => Task.FromResult<Signature?>(sig));
+        var workspaces = Fake.Of<IWorkspaceRepository>((m, a) => throw new NotSupportedException(m.Name));
+        var effective = Fake.Of<IEffectiveSignatureResolver>((m, a) => Task.FromResult<IReadOnlyList<Signature>?>(null));
         var handler = new PlanRunHandler(
-            Fake.Of<ISignatureRepository>((m, a) => Task.FromResult<Signature?>(sig)),
+            sigs,
+            workspaces,
             Fake.Of<IGenerationRepository>((m, a) => { saved = (Generation)a![0]!; return Task.CompletedTask; }),
-            Fake.Of<IEffectiveSignatureResolver>((m, a) => Task.FromResult<IReadOnlyList<Signature>?>(null)),
+            new RunScopeLoader(sigs, effective, new WorkspaceScopeResolver(workspaces, sigs, effective)),
             Fake.Of<IStateGatherer>((m, a) => Task.FromResult(new GatheredState("Tart@1", DateTime.UtcNow, "{}"))),
             Fake.Of<IPlanGenerator>((m, a) =>
             {
@@ -35,6 +40,7 @@ public class RunStopsTests
                 return Task.Delay(Timeout.Infinite, ct).ContinueWith<PlanGenerationResult>(
                     _ => throw new OperationCanceledException(ct), TaskScheduler.Default);
             }),
+            Fake.Of<IScopeSelector>((m, a) => throw new NotSupportedException(m.Name)),
             Fake.Of<IUserSettingsRepository>((m, a) => Task.FromResult(UserSettings.CreateDefault(owner))),
             Fake.Of<ICdpClient>((m, a) => throw new NotSupportedException(m.Name)),
             Fake.Of<ITraceStore>((m, a) => Task.CompletedTask),

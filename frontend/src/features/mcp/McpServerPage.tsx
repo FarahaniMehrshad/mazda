@@ -9,6 +9,7 @@ import {
 import { Icon } from "@/shared/icons/Icon";
 import { Select } from "@/shared/components/Select";
 import { useSignatures } from "@/features/signatures/api";
+import { pathLabel, useWorkspaces } from "@/features/workspaces/api";
 import {
   useMcpTools,
   useCreateMcpTool,
@@ -249,6 +250,7 @@ function ToolCard({
         id: tool.id,
         input: {
           signatureId: tool.signatureId,
+          workspaceId: tool.workspaceId,
           name: tool.name,
           displayName: tool.displayName,
           description: tool.description,
@@ -284,7 +286,9 @@ function ToolCard({
       </div>
 
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-        <Pill icon={Icon.file(10)}>{tool.signatureName}</Pill>
+        <Pill icon={tool.workspaceId ? Icon.folder(10) : Icon.file(10)}>
+          {tool.workspaceId ? `workspace · ${tool.targetName}` : tool.targetName}
+        </Pill>
         {tool.defaultPrompt && <Pill>has default prompt</Pill>}
       </div>
 
@@ -319,7 +323,11 @@ function ToolForm({
   const create = useCreateMcpTool();
   const update = useUpdateMcpTool();
 
-  const [signatureId, setSignatureId] = useState(existing?.signatureId ?? signatures[0]?.id ?? "");
+  // What the tool runs, as "sig:<id>" or "ws:<id>".
+  const [targetKey, setTargetKey] = useState(
+    existing?.workspaceId ? `ws:${existing.workspaceId}` : `sig:${existing?.signatureId ?? signatures[0]?.id ?? ""}`,
+  );
+  const [kind, targetId] = targetKey.split(":") as ["sig" | "ws", string];
   const [displayName, setDisplayName] = useState(existing?.displayName ?? "");
   const [rawName, setRawName] = useState(existing?.name ?? "");
   const [description, setDescription] = useState(existing?.description ?? "");
@@ -338,10 +346,11 @@ function ToolForm({
   const saving = create.isPending || update.isPending;
 
   async function onSave() {
-    if (!signatureId) return alert("Pick a signature first.");
+    if (!targetId) return alert("Pick a signature or a workspace first.");
     if (!displayName.trim() && !rawName.trim()) return alert("Give the tool a name.");
     const input: McpToolInput = {
-      signatureId,
+      signatureId: kind === "sig" ? targetId : null,
+      workspaceId: kind === "ws" ? targetId : null,
       name: rawName.trim() || displayName.trim(),
       displayName: displayName.trim() || canonical,
       description: description.trim() || undefined,
@@ -397,12 +406,8 @@ function ToolForm({
           <BtnGhost onClick={onClose}>Close</BtnGhost>
         </div>
 
-        <Field label="Signature">
-          <SignaturePicker
-            value={signatureId}
-            onChange={setSignatureId}
-            signatures={signatures}
-          />
+        <Field label="Runs">
+          <TargetPicker value={targetKey} onChange={setTargetKey} signatures={signatures} />
         </Field>
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
@@ -531,32 +536,53 @@ function EmptyHint({ text }: { text: string }) {
 }
 
 /** Signature chooser — the shared <Select> with name · source labels. */
-function SignaturePicker({
+/**
+ * What a tool runs: a whole workspace (Mazda picks the sections a request
+ * needs) or one signature. Values are "ws:<id>" / "sig:<id>".
+ */
+function TargetPicker({
   value,
   onChange,
   signatures,
 }: {
   value: string;
-  onChange: (id: string) => void;
+  onChange: (key: string) => void;
   signatures: SignatureDto[];
 }) {
+  const { data: workspaces } = useWorkspaces();
+  const wsOptions = (workspaces ?? [])
+    .map((w) => ({ id: w.id, path: pathLabel(workspaces, w.id) }))
+    .sort((a, b) => a.path.localeCompare(b.path))
+    .map((w) => ({
+      value: `ws:${w.id}`,
+      text: w.path,
+      label: (
+        <>
+          {w.path}
+          <span style={{ color: "var(--text-4)" }}>{" · workspace"}</span>
+        </>
+      ),
+    }));
   return (
     <Select
       value={value}
       onChange={onChange}
-      placeholder="Select a signature…"
-      ariaLabel="Signature"
-      emptyText="No signatures."
-      options={signatures.map((s) => ({
-        value: s.id,
-        text: s.name,
-        label: (
-          <>
-            {s.name}
-            {s.source && <span style={{ color: "var(--text-4)" }}>{" · "}{s.source}</span>}
-          </>
-        ),
-      }))}
+      placeholder="Select a workspace or a signature…"
+      ariaLabel="What the tool runs"
+      emptyText="No signatures or workspaces."
+      options={[
+        ...wsOptions,
+        ...signatures.map((s) => ({
+          value: `sig:${s.id}`,
+          text: s.name,
+          label: (
+            <>
+              {s.name}
+              {s.source && <span style={{ color: "var(--text-4)" }}>{" · "}{s.source}</span>}
+            </>
+          ),
+        })),
+      ]}
     />
   );
 }

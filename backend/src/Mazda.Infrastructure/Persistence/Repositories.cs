@@ -4,6 +4,7 @@ using Mazda.Domain.Modules.Identity;
 using Mazda.Domain.Modules.Signatures;
 using Mazda.Domain.Modules.Generations;
 using Mazda.Domain.Modules.Mcp;
+using Mazda.Domain.Modules.Workspaces;
 using Mazda.Domain.Modules.Recordings;
 using Mazda.Domain.Modules.AutoLearn;
 using Mazda.Application.Modules.AutoLearn;
@@ -48,6 +49,17 @@ public class SignatureRepository(MazdaDbContext db) : ISignatureRepository
             .Include(s => s.Dependencies)
             .Include(s => s.Functions)
             .Where(s => s.OwnerId == ownerId && ids.Contains(s.Id))
+            .ToListAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<Signature>> ListByWorkspacesAsync(IReadOnlyCollection<Guid> workspaceIds, Guid ownerId, CancellationToken ct = default)
+    {
+        if (workspaceIds.Count == 0) return Array.Empty<Signature>();
+        return await db.Signatures
+            .Include(s => s.Dependencies)
+            .Include(s => s.Functions)
+            .Where(s => s.OwnerId == ownerId && s.WorkspaceId != null && workspaceIds.Contains(s.WorkspaceId.Value))
+            .OrderBy(s => s.Name)
             .ToListAsync(ct);
     }
 
@@ -332,6 +344,27 @@ public class GenerationRepository(MazdaDbContext db) : IGenerationRepository
 
     public async Task AddAsync(Generation generation, CancellationToken ct = default)
         => await db.Generations.AddAsync(generation, ct);
+}
+
+public class WorkspaceRepository(MazdaDbContext db) : IWorkspaceRepository
+{
+    public Task<Workspace?> FindByIdAsync(Guid id, Guid ownerId, CancellationToken ct = default)
+        => db.Workspaces.FirstOrDefaultAsync(w => w.Id == id && w.OwnerId == ownerId, ct);
+
+    public async Task<IReadOnlyList<Workspace>> ListAsync(Guid ownerId, CancellationToken ct = default)
+        => await db.Workspaces
+            .Where(w => w.OwnerId == ownerId)
+            .OrderBy(w => w.Name)
+            .ToListAsync(ct);
+
+    public async Task AddAsync(Workspace workspace, CancellationToken ct = default)
+        => await db.Workspaces.AddAsync(workspace, ct);
+
+    public Task RemoveAsync(Workspace workspace, CancellationToken ct = default)
+    {
+        db.Workspaces.Remove(workspace);
+        return Task.CompletedTask;
+    }
 }
 
 public class McpToolRepository(MazdaDbContext db) : IMcpToolRepository

@@ -12,7 +12,7 @@ import { Icon } from "@/shared/icons/Icon";
 import { useAnalyzeComponent, useSaveSignature, useUpdateSignatureDescription } from "./api";
 import { ApiError } from "@/shared/api/client";
 import type { SignatureMode } from "@/shared/api/types";
-import { AutoPilotCreate, ModeChooser } from "./NewSignature";
+import { AutoPilotCreate, ModeChooser, useNewSignatureWorkspace } from "./NewSignature";
 
 /**
  * Files we silently drop because `file.text()` on them returns replacement-
@@ -340,6 +340,7 @@ export function UploadPage() {
 
 function ManualUpload() {
   const navigate = useNavigate();
+  const workspaceId = useNewSignatureWorkspace();
   const analyze = useAnalyzeComponent();
   const save = useSaveSignature();
   const updateDescription = useUpdateSignatureDescription();
@@ -517,6 +518,7 @@ function ManualUpload() {
         // Send only when the user actually typed something — empty means
         // "let the analyzer suggest a name".
         name: name.trim() || undefined,
+        workspaceId,
       });
       navigate(`/signatures/${sig.id}`);
     } catch (err) {
@@ -537,7 +539,7 @@ function ManualUpload() {
       return;
     }
     try {
-      const sig = await save.mutateAsync({ name: trimmed, source: "recorded", type: "component", elements: [] });
+      const sig = await save.mutateAsync({ name: trimmed, source: "recorded", type: "component", elements: [], workspaceId });
       if (description.trim()) await updateDescription.mutateAsync({ id: sig.id, description: description.trim() });
       navigate(`/signatures/${sig.id}/learn`);
     } catch (err) {

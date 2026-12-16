@@ -601,6 +601,49 @@ using (var scope = app.Services.CreateScope())
             DROP COLUMN IF EXISTS default_test_prompt;
         """);
 
+    // Workspaces: folders of signatures (and of other workspaces), one per
+    // section of an app. A signature sits in at most one; runs and MCP tools
+    // can target a workspace instead of a signature, so their signature
+    // column becomes optional. Generations never mapped SignatureId by name,
+    // so its column is the PascalCase EF default; both spellings are checked.
+    db.Database.ExecuteSqlRaw("""
+        CREATE TABLE IF NOT EXISTS workspaces (
+            "Id"          uuid          PRIMARY KEY,
+            owner_id      uuid          NOT NULL,
+            parent_id     uuid          NULL REFERENCES workspaces("Id") ON DELETE SET NULL,
+            name          varchar(120)  NOT NULL,
+            description   text          NOT NULL DEFAULT '',
+            "CreatedAt"   timestamptz   NOT NULL DEFAULT NOW(),
+            "UpdatedAt"   timestamptz   NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS "IX_workspaces_owner_id_parent_id" ON workspaces(owner_id, parent_id);
+
+        ALTER TABLE signatures
+            ADD COLUMN IF NOT EXISTS workspace_id uuid NULL REFERENCES workspaces("Id") ON DELETE SET NULL;
+        CREATE INDEX IF NOT EXISTS "IX_signatures_workspace_id" ON signatures(workspace_id);
+
+        ALTER TABLE generations
+            ADD COLUMN IF NOT EXISTS workspace_id uuid NULL,
+            ADD COLUMN IF NOT EXISTS scope_json   text NULL;
+        CREATE INDEX IF NOT EXISTS "IX_generations_workspace_id" ON generations(workspace_id);
+
+        ALTER TABLE mcp_tools
+            ADD COLUMN IF NOT EXISTS workspace_id uuid NULL;
+        ALTER TABLE mcp_tools ALTER COLUMN signature_id DROP NOT NULL;
+
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM information_schema.columns
+                       WHERE table_name='generations' AND column_name='SignatureId') THEN
+                ALTER TABLE generations ALTER COLUMN "SignatureId" DROP NOT NULL;
+            END IF;
+            IF EXISTS (SELECT 1 FROM information_schema.columns
+                       WHERE table_name='generations' AND column_name='signature_id') THEN
+                ALTER TABLE generations ALTER COLUMN signature_id DROP NOT NULL;
+            END IF;
+        END$$;
+        """);
+
     // ── Retire the pre-catalogue schema ──────────────────────────────
     // Every column below belonged to the Setup / Analyze-state / Test /
     // Merge wizard that the function catalogue replaced. Nothing in the EF

@@ -14,21 +14,22 @@
 4. [The function catalogue](#the-function-catalogue)
 5. [The wizard pipeline (8 steps)](#the-wizard-pipeline-8-steps) — and [AutoPilot and Manual](#autopilot-and-manual)
 6. [Runtime: gather → plan → execute](#runtime-gather--plan--execute)
-7. [Backend layout](#backend-layout)
-8. [LLM ports and implementations](#llm-ports-and-implementations)
-9. [Runtime helpers injected into generated code](#runtime-helpers-injected-into-generated-code)
-10. [Playwright authoring rules](#playwright-authoring-rules) — *hard-won, read before writing a body*
-11. [CDP attach: the three-problem stack](#cdp-attach-the-three-problem-stack)
-12. [Learn by watching (recordings)](#learn-by-watching-recordings)
-13. [Validate](#validate-test-and-fix-each-function-on-the-page)
-14. [Trace: where the time goes](#trace-where-the-time-goes)
-15. [MCP server](#mcp-server)
-16. [Frontend](#frontend)
-17. [Persistence](#persistence)
-18. [Deployment](#deployment)
-19. [Running and operating the stack](#running-and-operating-the-stack)
-20. [Quirks and gotchas](#quirks-and-gotchas)
-21. [Glossary](#glossary)
+7. [Workspaces: runs over many signatures](#workspaces-runs-over-many-signatures)
+8. [Backend layout](#backend-layout)
+9. [LLM ports and implementations](#llm-ports-and-implementations)
+10. [Runtime helpers injected into generated code](#runtime-helpers-injected-into-generated-code)
+11. [Playwright authoring rules](#playwright-authoring-rules) — *hard-won, read before writing a body*
+12. [CDP attach: the three-problem stack](#cdp-attach-the-three-problem-stack)
+13. [Learn by watching (recordings)](#learn-by-watching-recordings)
+14. [Validate](#validate-test-and-fix-each-function-on-the-page)
+15. [Trace: where the time goes](#trace-where-the-time-goes)
+16. [MCP server](#mcp-server)
+17. [Frontend](#frontend)
+18. [Persistence](#persistence)
+19. [Deployment](#deployment)
+20. [Running and operating the stack](#running-and-operating-the-stack)
+21. [Quirks and gotchas](#quirks-and-gotchas)
+22. [Glossary](#glossary)
 
 ---
 
@@ -257,6 +258,27 @@ ended while the API was down), and when a signature switches to AutoPilot
 auto-learn section, or has no episodes. At most `MaxAtOnce` (2) run at once.
 A stored proposal is applied without analyzing again.
 
+**Showing progress.** Learning is one long AI call between quick steps, so
+the learner keeps each recording's steps in memory (`LearnProgress`): *wait*
+(only when no slot is free), *read* (how many steps, how long, what was
+shortened to fit), *understand* (the AI call; the analysis reports through
+`IAnalysisProgress` what the AI found), *check* (how many proposed elements
+the recording confirms) and *add* (what was added or improved). Recordings
+carry them as `learnSteps` while learning and for 10 minutes after, and the
+Learn page shows them as a step list with a live timer, failures marked on the
+step they happened in.
+
+Building functions shows its steps the same way (`CatalogueBuilds`, a
+singleton keyed by user and signature): *gather* (how many elements and
+recordings), *write* (the AI call; then how many state and action functions),
+*review* (how many bodies break a rule), *fix* (only then: the repair call and
+how many came back fixed) and *save*. The generator reports through
+`ICatalogueProgress`. `GET /api/signatures/{id}/functions/generate/progress`
+returns the steps while the build request waits and for 10 minutes after; a
+build that ends without finishing (an error, a dropped request) is marked
+failed, never left running. The Learn page's Build functions shows them under
+the button, and picks a running build up again after a reload.
+
 Every apply (`RecordingApply.ApplyAsync`) holds the signature's lock
 (`SignatureLocks`) from reading its elements to writing them back. Applying
 replaces every element row, so two applies at once would each start from the
@@ -296,7 +318,9 @@ catalogue makes new functions, which start unchecked.
 
 ## Runtime: gather → plan → execute
 
-Three phases per request. Only the middle one involves an LLM.
+Three phases per request. Only the middle one involves an LLM. A
+[workspace run](#workspaces-runs-over-many-signatures) adds one small LLM call
+before them, which picks the sections the request needs.
 
 ### 1. Gather (deterministic)
 
@@ -326,7 +350,7 @@ One that runs out, usually because it waits for something the page does not
 show right now, lands as `{"__mz_error": "timed out after 30s …"}`, and the
 other state functions still reach the planner.
 
-### 2. Plan (the only runtime LLM call)
+### 2. Plan (the only runtime LLM call of a signature run)
 
 `IPlanGenerator` sees the **action** functions, the state snapshot, and the
 user's prompt. State functions are deliberately hidden from it — showing them
@@ -455,6 +479,138 @@ second fetch. Error kinds: `SchemaMismatch`, `FunctionNotFound`,
 
 These are deliberate. Each keeps the contract small enough that the runtime
 stays predictable.
+
+---
+
+## Workspaces: runs over many signatures
+
+Mazda learns best on a narrow scope. One signature for a whole app has too many
+elements, flows and functions for each LLM step to get right, so an app is
+better taught as several small signatures, one per section. A **workspace** is
+a folder that groups them, and a whole workspace can be run with one request.
+
+### The tree
+
+- `Workspace` (`Mazda.Domain/Modules/Workspaces`) has an owner, a name, a
+  description and an optional `ParentId`. A signature has an optional
+  `WorkspaceId`. Both are folders in the file-system sense: a signature sits in
+  at most one workspace, a workspace in at most one parent, and with none they
+  sit at the top of the shelf.
+- `WorkspaceTree` (`Mazda.Application/Modules/Workspaces/WorkspaceScope.cs`)
+  holds the rules: a workspace cannot move under itself or one of its
+  descendants, and the tree is at most `Workspace.MaxDepth` (8) deep.
+- Deleting a workspace moves its signatures and child workspaces up to its
+  parent. Nothing inside is deleted.
+- Moving a signature does not touch its derived caches: the catalogue does not
+  depend on where it is filed.
+
+### `RunScope`: what a run can call
+
+Every runtime piece (`StateGatherer`, `LlmPlanGenerator`, `PlanInterpreter`,
+`FunctionHarnessBuilder`) takes a `RunScope`
+(`Mazda.Application/Common/Abstractions/RunScope.cs`): the signatures of the
+run, each with its **namespace**, the workspace it sits in, and which
+signatures embed it.
+
+- A **signature run** is `RunScope.ForSignature(root, deps)`. The root's
+  namespace is empty, so its functions keep their bare names; each dependency
+  is namespaced by its sanitized name (`Cart.GetItems`). Plans made before
+  workspaces existed keep working.
+- A **workspace run** is built by `WorkspaceScopeResolver`: every signature in
+  the workspace's subtree, in tree order (siblings by name), then the
+  signatures they embed that live elsewhere. Every signature gets a namespace,
+  so every call is qualified (`Orders.SetStatus`). Two signatures with the same
+  name are told apart by their workspace's name (`Sales_Table`,
+  `Catalog_Table`), then by `_2`, `_3`. A dependency shared by several
+  signatures appears once. Signatures with no functions are left out.
+- `RunScope.Qualify` / `SanitizeNamespace` is the only place names are made, so
+  the planner's valid calls and the harness's dispatch table always agree.
+
+### Picking sections, then gather and plan
+
+`PlanRunCommand` takes a `SignatureId` or a `WorkspaceId`, never both. For a
+workspace:
+
+1. **Pick sections** (`IScopeSelector` → `LlmScopeSelector`, analyzer tier,
+   ledger operation `scope`, trace span "pick sections (LLM)"). Its input is
+   kept small: the request, the title and URL of the open tab, and an outline of
+   the tree: workspace names and descriptions, signature names and the first
+   sentence of their descriptions, and for each function its name, whether it
+   reads or does, and the first sentence of its description. No schemas, bodies
+   or state. Past 60k characters the function lines are dropped and every
+   signature line is kept. It answers `{reasoning, signatures:[namespace…]}`;
+   unknown names are dropped. With 3 signatures or fewer there is nothing to
+   narrow, and the call is skipped.
+2. `RunScope.Narrow` keeps the picked signatures and the signatures they embed.
+   An empty pick ends the run as **Declined**, with the picker's reasoning,
+   before anything touches the page.
+3. The narrowed scope is stored on the run (`generations.scope_json`: names,
+   namespaces, workspace path and the reasoning). Executing the run rebuilds the
+   scope from it (`RunScopeLoader.ForGenerationAsync`), so a rename between
+   planning and running cannot change a call name, and only the picked bodies
+   are compiled into the harness.
+4. **Gather and plan** run over the narrowed scope as for a signature. The
+   planner's payload is the workspace tree: each workspace's name and
+   description, each signature's name, namespace, description, the signatures
+   that embed it, and its actions with full schemas, then the components they
+   embed, then the state. A short **workspace rules** section is added to the
+   system prompt: calls are always `Namespace.Function`; a section that is not
+   on screen shows as empty or `__mz_error` state, so navigate there first if
+   the catalogue offers a way, and decline rather than invent values.
+
+**Gather never navigates, by design.** It reads only what the open page
+shows; a picked section that is not on screen reads as empty. Mazda does not
+visit other pages to read them, so the user's page is never moved around
+behind their back. A plan may still navigate as one of its steps (a section's
+navigation action), but a request that needs a row from a section that is not
+open, such as "ship Ali's order" asked from Settings, is declined: the user
+opens that section and asks again.
+
+The run page shows a **Sections used** card: the signatures picked, where each
+sits in the tree, and the picker's reasoning. A plan's step names read as
+"Set status · Orders".
+
+### MCP tools on a workspace
+
+An `McpTool` targets a signature or a workspace (`signature_id` /
+`workspace_id`, exactly one). A workspace tool's description lists the
+workspace's sections and their actions with parameter names; an invocation goes
+through the same pick → gather → plan → execute path as the run page.
+
+### Learning reuses what the app already has
+
+A signature in a workspace is learned next to others that already have
+functions. `WorkspaceNeighbours` finds them: every other signature under the
+signature's **top-level** workspace, cousins included (the user's decision:
+another branch may already have made what this one needs), plus the
+dependencies they embed. They are ordered by tree distance: the own workspace
+first, then each step up and back down, shared dependencies last. Names are
+those a workspace run of the whole tree would use (`WorkspaceScopeResolver.Build`,
+so `Sales_Table` / `Catalog_Table` on a collision). A signature in no workspace
+reuses nothing.
+
+- **Learn automatically** gives the agent these functions and a `use_function`
+  tool to set the page up with them (see [the agent's tools](#learn-automatically-auto-learn)),
+  so what they do is never recorded and never learned again.
+- **Building functions** passes them to the generator as "Functions Mazda
+  already has elsewhere in this app" (`ExistingFunction`, about 8k characters,
+  nearest first). It must not write a function that does what one of them
+  does; when one of its functions needs theirs first, it says so in
+  `preconditions` ("Needs a chart card; Charts.AddChartCard adds one"). The
+  gather step says how many will not be written again.
+- `GET /api/signatures/{id}/usable-functions` lists them for the Learn page.
+
+At runtime nothing changes: to create a chart and then configure it in one
+request, run a workspace that holds both signatures (their common parent or
+above). A run of the signature alone only has its own functions.
+
+### Trying it
+
+`tools/workspace-demo` is a small shop back office made for this: a sidebar and
+four sections (customers, orders, products, settings), each in its own file so
+each becomes its own signature, two of them named "Table" on purpose. Only the
+open section is in the page, so a cross-section request has to navigate.
+Its README has the tree to build.
 
 ---
 
@@ -832,7 +988,7 @@ review and apply. The episodes also ground catalogue generation.
 |---|---|---|
 | Record | `Runner/RecorderScriptBuilder.cs`, `Runner/Recorder/recorder-page.js`, `Runner/RecordingHost.cs` | A long-lived Playwright spec attaches to the tab and runs with `test.setTimeout(0)`. It exposes a binding and injects the page script, both into current documents (`frame.evaluate`) and future ones (`page.addInitScript`, page-scoped so it never touches other tabs). It also enables CDP `Network` on its own session and follows main-frame navigations. Each event goes to stdout as one `__MZ_REC__ {json}` line. |
 | Persist | `RecordingHost` | Lines are parsed, sanitized (`PayloadSanitizer`) and batched into `recording_events` every 1 s or 100 events. A compact copy (no bodies) goes to `IExecutionRegistry`, which feeds `GET /api/recordings/{id}/stream`. |
-| Condense | `Application/Modules/Recordings/EpisodeBuilder.cs` | Deterministic, no LLM. Events are grouped by action id into episodes: action, target (best selector plus candidates), effects (appeared / disappeared / changed / text), network, `urlBefore` and `urlAfter`, settle time. Fills are merged, repeats collapsed, URLs templated (`/items/{id}`), and the result is fitted to 60k chars. |
+| Condense | `Application/Modules/Recordings/EpisodeBuilder.cs` | Deterministic, no LLM. Events are grouped by action id into episodes: action, target (best selector plus candidates), effects (appeared / disappeared / changed / text), network, `urlBefore` and `urlAfter`, settle time. Fills are merged, repeats collapsed, URLs templated (`/items/{id}`), and the result is fitted to 60k chars: bodies, long effect lists and extra selectors go first, then episodes are cut to a short form (`brief: true`, `effectCounts` instead of `effects`), repeats first, then from the end. Only if even that does not fit are the last episodes left out, counted in `omittedEpisodes`. Recordings fitted the old way (end dropped, no count) are rebuilt from their stored events when analyzed or learned from again (`EpisodeRefresh`). |
 | Analyze | `Llm/LlmRecordingAnalyzer.cs` + `ProposalValidator` | `AnalyzerModel` proposes elements and flow-graph additions. The server drops any selector that wasn't observed. |
 | Apply | `RecordingMerge` | A purely additive merge. New elements get `Origin = Recorded`, existing ones may get "Observed: …" appended to their logic, and flows are unioned by id. It uses `ElementChangePolicy.InvalidateOnlyIfExistingSelectorsChanged`, so the catalogue and relationship graph survive. |
 | Ground | `GenerateFunctionCatalogueHandler` → `LlmFunctionCatalogueGenerator` | Completed sessions with `UseForGrounding` add an "Observed behaviour" block to the prompt. It is authoritative for timing and effects: wait on observed effects and responses, never `waitForTimeout`. |
@@ -1206,7 +1362,7 @@ validator rejects it otherwise, and the run stores `risk_accepted_at`.
   hash in `AutoLearnLive`, valid only while that call runs, compared in fixed
   time. Without it even `tools/list` is refused.
 - The tools are `snapshot begin_section end_section stop_exploring click hover
-  type press select drag act screenshot scroll navigate back wait`.
+  type press select drag act screenshot scroll navigate back wait use_function`.
 - `act` runs up to 8 actions (click, hover, type, press, select, drag, scroll)
   in one call, each through the same checks and recording as a single tool. It
   stops at the first that fails, and answers with one line per step plus what
@@ -1234,6 +1390,46 @@ validator rejects it otherwise, and the run stores `risk_accepted_at`.
   outside the app is refused, and so is acting while the tab is somewhere else.
   The rest catches mistakes: refs must be in the last snapshot, disabled
   controls cannot be used, arguments must be present.
+
+**Functions Mazda already has** (`use_function`). When the signature sits in a
+workspace, the run reads its usable functions once at the start
+(`WorkspaceNeighbours`, see [Learning reuses what the app already
+has](#learning-reuses-what-the-app-already-has)) and the feed says
+`functions-available`.
+- Each turn's prompt lists them under "Mazda functions you can use": one line
+  per function (qualified name, parameters from its schema, reads/acts, the
+  first sentence of its description), nearest signature first, about 6k
+  characters. Past that the farther signatures keep only their function names,
+  then only a count (`UsableCatalogue.Describe`). The system prompt says never
+  to learn them again and to use them to get the page ready: create the chart,
+  then `begin_section` and configure it.
+- Setting up is not exploring, so it is allowed outside the author's focus, and
+  the focus block says so when there are functions. Without that, an agent on
+  an empty page ("No orders yet") read "make an order" as outside its focus,
+  closed its only section with no action and called the scope covered.
+- `use_function {name, args}` accepts the qualified name, or a bare name only
+  one signature has; an unknown name is answered with that signature's
+  functions. Arguments are checked against the schema (`FunctionArgs`). It
+  brings the tab to the front and runs the function through
+  `IFunctionTester`, the same harness as runtime and Validate's
+  `run_function`, then reads the page with `observe` so refs stay stable. The
+  answer is Validate's (`RunText`): threw or not, what it returned, what
+  changed. It is no section action, needs no section and works until the
+  deadline.
+- **Never recorded.** Between sections no recorder runs. With a section open,
+  `ISectionControl.OutsideRecordingAsync` closes the open part as a split
+  (still analyzed if it has actions), runs the function and opens the next
+  part, so the harness's input never reaches a recording.
+- **Where a recording started.** An action function that ran is noted
+  (`NoteSetup`; a function that only reads sets nothing up), and the next
+  recording opened gets it in its intent:
+  `Order page: Change status Started from what Mazda's existing functions did
+  (not recorded): Orders.AddOrder({…}).` The recording analyzer and the
+  function generator both read the intent and are told not to look for those
+  steps.
+- The ledger adds "Existing functions used so far (not recorded): …", and the
+  feed has a `function-run` event (function, args, ok, ms, error, returned).
+  Validate copies auto-learn's tools by name, so it does not get this one.
 
 **The agent** (`CliBridgeAgent` → bridge `POST /v1/agent` for Claude Code, `POST /v1/codex/agent`
 for Codex; the provider in Settings decides). Both routes stream the same NDJSON. For Codex the
@@ -1467,8 +1663,8 @@ output, cost), shown as one "LLM: …" line on the trace page.
 ## MCP server
 
 A first-class Streamable-HTTP MCP endpoint at `/api/mcp`, authenticated with the
-user's MAZDA JWT. Each `McpTool` row targets a specific Signature and carries
-default prompts.
+user's MAZDA JWT. Each `McpTool` row targets a specific Signature, or a whole
+[workspace](#mcp-tools-on-a-workspace), and carries default prompts.
 
 The tool's input schema is a single `prompt` string. Its description carries
 the backing signature's **action catalogue** — function names, descriptions and
@@ -1794,6 +1990,10 @@ ORDER BY "order";
 | **Element** | One selector in a signature, classified Interactive or Informational, with a description and optional structural logic. |
 | **Selector** | A Playwright-ready CSS selector. Templated with `{i}` for repeated rows. |
 | **Dependency** | When signature A embeds signature B's component; every step unions B's elements, relationships and functions into A's context. |
+| **Workspace** | A folder of signatures and other workspaces, usually one part of an app. A workspace run uses every signature beneath it; see [Workspaces](#workspaces-runs-over-many-signatures). |
+| **Namespace** | The prefix of a qualified call (`Orders.SetStatus`): a dependency's, or in a workspace run every signature's. |
+| **Section picker** | The small LLM call at the start of a workspace run that picks the signatures a request needs. |
+| **Usable functions** | The functions of the other signatures under a signature's top-level workspace. Learn automatically sets the page up with them (`use_function`, never recorded), and building functions does not write them again. |
 | **User flow** | DFA-shaped graph of UI states + element-anchored transitions. |
 | **Relationship graph** | Semantic edges between selectors (labels, grouped-under, controls, refers-to, …) that the DOM tree doesn't reveal. |
 | **Function catalogue** | The set of high-level operations on a signature — what the planner composes at runtime. |

@@ -2,6 +2,7 @@ using Mazda.Domain.Modules.Identity;
 using Mazda.Domain.Modules.Signatures;
 using Mazda.Domain.Modules.Generations;
 using Mazda.Domain.Modules.Mcp;
+using Mazda.Domain.Modules.Workspaces;
 using Mazda.Domain.Modules.Recordings;
 
 namespace Mazda.Application.Common.Abstractions;
@@ -38,6 +39,9 @@ public interface ISignatureRepository
     /// <paramref name="ids"/> is empty.
     /// </summary>
     Task<IReadOnlyList<Signature>> FindManyByIdsAsync(IReadOnlyCollection<Guid> ids, Guid ownerId, CancellationToken ct = default);
+
+    /// <summary>The owner's signatures that sit in any of these workspaces, with their functions and dependencies.</summary>
+    Task<IReadOnlyList<Signature>> ListByWorkspacesAsync(IReadOnlyCollection<Guid> workspaceIds, Guid ownerId, CancellationToken ct = default);
 
     Task AddAsync(Signature signature, CancellationToken ct = default);
     Task RemoveAsync(Signature signature, CancellationToken ct = default);
@@ -111,6 +115,15 @@ public interface IGenerationRepository
     Task<IReadOnlyList<Generation>> ListForSignatureAsync(Guid signatureId, Guid ownerId, CancellationToken ct = default);
 
     Task AddAsync(Generation generation, CancellationToken ct = default);
+}
+
+public interface IWorkspaceRepository
+{
+    Task<Workspace?> FindByIdAsync(Guid id, Guid ownerId, CancellationToken ct = default);
+    /// <summary>Every workspace the owner has (a user has few, so trees are built in memory).</summary>
+    Task<IReadOnlyList<Workspace>> ListAsync(Guid ownerId, CancellationToken ct = default);
+    Task AddAsync(Workspace workspace, CancellationToken ct = default);
+    Task RemoveAsync(Workspace workspace, CancellationToken ct = default);
 }
 
 public interface IMcpToolRepository
