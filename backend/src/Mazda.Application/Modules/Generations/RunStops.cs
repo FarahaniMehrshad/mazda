@@ -7,27 +7,28 @@ namespace Mazda.Application.Modules.Generations;
 /// page's state and asking the AI for a plan) or its execution in the browser.
 ///
 /// Planning answers inside its own request, so the page does not know the
-/// generation's id until it is done: a plan is found by owner and signature.
+/// generation's id until it is done: a plan is found by owner and target (the
+/// signature or the workspace being run).
 /// An execution is found by its generation id.
 /// </summary>
 public sealed class RunStops
 {
-    private readonly ConcurrentDictionary<(Guid Owner, Guid Signature), Stoppable> _plans = new();
+    private readonly ConcurrentDictionary<(Guid Owner, Guid Target), Stoppable> _plans = new();
     private readonly ConcurrentDictionary<Guid, Stoppable> _runs = new();
 
     /// <summary>Registers a planning; it can be stopped until the result is disposed.</summary>
-    public Stoppable BeginPlan(Guid ownerId, Guid signatureId, CancellationToken linked = default)
+    public Stoppable BeginPlan(Guid ownerId, Guid targetId, CancellationToken linked = default)
     {
-        var key = (ownerId, signatureId);
+        var key = (ownerId, targetId);
         var s = new Stoppable(linked, () => { });
         s.Forget = () => _plans.TryRemove(new KeyValuePair<(Guid, Guid), Stoppable>(key, s));
         _plans[key] = s;
         return s;
     }
 
-    /// <summary>Stops the owner's planning on this signature. False when none is open.</summary>
-    public bool StopPlan(Guid ownerId, Guid signatureId)
-        => _plans.TryGetValue((ownerId, signatureId), out var s) && s.Stop();
+    /// <summary>Stops the owner's planning on this signature or workspace. False when none is open.</summary>
+    public bool StopPlan(Guid ownerId, Guid targetId)
+        => _plans.TryGetValue((ownerId, targetId), out var s) && s.Stop();
 
     /// <summary>Registers an execution; it can be stopped until the result is disposed.</summary>
     public Stoppable BeginExecution(Guid generationId)

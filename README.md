@@ -60,6 +60,8 @@ RUNTIME (per agent request)
 
 **Validate each function on the page.** Wizard step 7 hands the functions to an agent one at a time. It gets the page ready, runs the function in the attached tab, checks that it really did its job (an action's effect, a state function's value), and fixes the body when it did not. A function counts as working only after two passing runs of its final body, with different arguments when it takes any. Fixes are saved right away and can be undone one by one.
 
+**Workspaces: one narrow signature per section.** Mazda learns best on a narrow scope, so an app is better taught as several small signatures, one per section (navigation, customers, orders, settings…), than as one big one. A **workspace** is a folder for them: it holds signatures and other workspaces, and each signature sits in at most one workspace. You can run a whole workspace with one request. Mazda first makes one small LLM call that reads only the names and descriptions of the workspaces, signatures and functions beneath it, and picks the sections the request needs (all of them when there are 3 or fewer). It then gathers state and plans over those sections only, and the planner sees the workspace tree: each workspace's name and description, and each signature's functions with their descriptions. Calls in a workspace plan are qualified by section, as in `Orders.SetStatus`. Write a description for each workspace: Mazda reads it when it picks sections. An MCP tool can run a workspace as well as a signature. A signature learned inside a workspace reuses what the rest of the app already has: **Learn automatically** sets the page up with those functions (for example, creates the chart it then learns to configure) without recording them, and **Build functions** does not write them again.
+
 **See what happened.** A failed run keeps a snapshot of the page at the failing step. Every check, run and validation has a **trace** that shows where the time went. Every LLM call is recorded with its exact tokens and cost.
 
 ---
@@ -78,7 +80,7 @@ The landing page after login: create a new Signature, browse the shelf, and see 
 
 ### Signatures (the shelf)
 
-Every saved Signature lives here. Pick one to edit the wizard or start a run.
+Every saved Signature lives here. Pick one to edit the wizard or start a run. **New workspace** makes a folder for the signatures of one part of the app; open it to add signatures or workspaces inside it, edit its description, see its combined catalogue, or **Run this workspace**. Every card has a *Move to…* picker.
 
 <p align="center">
   <img src="docs/screenshots/03-signatures.png" alt="Signatures library" width="100%" />
@@ -162,7 +164,7 @@ History of gather → plan → execute. Each run stores the prompt, state snapsh
 
 ### MCP server
 
-Expose Signatures as MCP tools. Point a client at `/api/mcp` with your JWT; a tool call runs gather → plan → execute against the attached browser.
+Expose Signatures or whole workspaces as MCP tools. Point a client at `/api/mcp` with your JWT; a tool call runs gather → plan → execute against the attached browser.
 
 <p align="center">
   <img src="docs/screenshots/06-mcp.png" alt="MCP server settings" width="100%" />
@@ -580,12 +582,27 @@ All authenticated routes require `Authorization: Bearer <jwt>`. Full routing: [`
 | GET | `/api/generations/recent` | List recent runs |
 | GET | `/api/generations/{id}` | Get run (state, plan, result) |
 | POST | `/api/generations/plan` | Create run: gather state + LLM plan (sync) |
-| POST | `/api/generations/plan/stop?signature={id}` | Stop the planning in progress (the run becomes `Stopped`) |
+| POST | `/api/generations/plan/stop?signature={id}` | Stop the planning in progress (the run becomes `Stopped`); `?workspace={id}` for a workspace run |
 | POST | `/api/generations/{id}/execute` | Execute plan (async) |
 | POST | `/api/generations/{id}/stop` | Stop a run in the browser (execution becomes `Cancelled`) |
 | GET | `/api/generations/{id}/execution/stream` | SSE live step events |
 | GET | `/api/generations/{id}/forensics` | Page snapshot of the step that failed |
 | GET | `/api/generations/{id}/forensics/network` | Network log around the failure (`urlContains`, `step`, `failedOnly`) |
+
+`POST /api/generations/plan` takes `signatureId` or `workspaceId` (exactly one) and `prompt`. A workspace run records the sections it used in `scopeJson`.
+
+### Workspaces
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/api/workspaces` | All your workspaces, flat, with `parentId`, signature and function counts |
+| POST | `/api/workspaces` | Create one (`name`, `description`, `parentId`) |
+| PUT | `/api/workspaces/{id}` | Rename it and change its description |
+| PATCH | `/api/workspaces/{id}/parent` | Move it under another workspace, or to the top (`parentId: null`) |
+| DELETE | `/api/workspaces/{id}` | Delete it; its signatures and workspaces move up to its parent |
+| GET | `/api/workspaces/{id}/catalogue` | Every function a run of it can use, by workspace and signature |
+| PATCH | `/api/signatures/{id}/workspace` | Move a signature into a workspace, or to the top (`workspaceId: null`) |
+| GET | `/api/signatures/{id}/usable-functions` | The functions the rest of its app already has (every other signature under its top-level workspace, nearest first), which learning reuses |
 
 ### Recordings (learn by watching)
 

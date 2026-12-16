@@ -3,11 +3,13 @@ import { TopBar } from "@/shared/components/TopBar";
 import { ScreenShell, Pill } from "@/shared/components/Primitives";
 import { useRecentGenerations } from "./api";
 import { fmtInt, fmtUsd, useSubjectsUsage } from "@/features/usage/api";
+import { pathLabel, useWorkspaces } from "@/features/workspaces/api";
 
 export function RunsPage() {
   const navigate = useNavigate();
   const { data: runs = [], isLoading } = useRecentGenerations(50);
   const usage = useSubjectsUsage(runs.map((r) => r.id)).data;
+  const { data: workspaces } = useWorkspaces();
 
   return (
     <ScreenShell>
@@ -87,6 +89,7 @@ export function RunsPage() {
                     : r.gatheredStateJson
                     ? "gathered"
                     : "draft"}
+                  {r.workspaceId && ` · workspace ${pathLabel(workspaces, r.workspaceId) || "(deleted)"}`}
                 </div>
               </div>
               <div style={{ fontFamily: "var(--f-mono)", fontSize: 11, color: "var(--text-3)" }}>

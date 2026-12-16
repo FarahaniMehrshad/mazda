@@ -4,6 +4,7 @@ using Mazda.Application.Common.Abstractions;
 using Mazda.Domain.Modules.Identity;
 using Mazda.Domain.Modules.Signatures;
 using Mazda.Domain.Modules.Generations;
+using Mazda.Domain.Modules.Workspaces;
 using Mazda.Domain.Modules.Mcp;
 using Mazda.Domain.Modules.Recordings;
 using Mazda.Domain.Modules.Tracing;
@@ -166,6 +167,7 @@ public class MazdaDbContext(DbContextOptions<MazdaDbContext> options) : DbContex
     public DbSet<UserSettings> UserSettings => Set<UserSettings>();
     public DbSet<Mazda.Domain.Modules.Settings.LlmSettings> LlmSettings => Set<Mazda.Domain.Modules.Settings.LlmSettings>();
     public DbSet<Signature> Signatures => Set<Signature>();
+    public DbSet<Workspace> Workspaces => Set<Workspace>();
     public DbSet<SignatureElement> SignatureElements => Set<SignatureElement>();
     public DbSet<SignatureDependency> SignatureDependencies => Set<SignatureDependency>();
     public DbSet<SignatureFunction> SignatureFunctions => Set<SignatureFunction>();
@@ -193,6 +195,7 @@ public class MazdaDbContext(DbContextOptions<MazdaDbContext> options) : DbContex
         mb.ApplyConfiguration(new UserSettingsConfig());
         mb.ApplyConfiguration(new LlmSettingsConfig());
         mb.ApplyConfiguration(new LlmCallConfig());
+        mb.ApplyConfiguration(new WorkspaceConfig());
         mb.ApplyConfiguration(new SignatureConfig());
         mb.ApplyConfiguration(new SignatureElementConfig());
         mb.ApplyConfiguration(new SignatureDependencyConfig());
@@ -321,6 +324,11 @@ internal class SignatureConfig : IEntityTypeConfiguration<Signature>
         b.Property(x => x.RelationshipsJson).HasColumnName("relationships_json").HasMaxLength(500_000);
         b.Property(x => x.Mode).HasColumnName("mode").HasMaxLength(20);
         b.HasIndex(x => new { x.OwnerId, x.Name });
+        // The workspace it sits in. Deleting a workspace moves its signatures
+        // up first (application layer); SET NULL is the safety net.
+        b.Property(x => x.WorkspaceId).HasColumnName("workspace_id");
+        b.HasOne<Workspace>().WithMany().HasForeignKey(x => x.WorkspaceId).OnDelete(DeleteBehavior.SetNull);
+        b.HasIndex(x => x.WorkspaceId);
         b.HasMany(x => x.Elements).WithOne()
          .HasForeignKey(e => e.SignatureId).OnDelete(DeleteBehavior.Cascade);
         b.Metadata.FindNavigation(nameof(Signature.Elements))!
@@ -340,6 +348,21 @@ internal class SignatureConfig : IEntityTypeConfiguration<Signature>
          .HasForeignKey(f => f.SignatureId).OnDelete(DeleteBehavior.Cascade);
         b.Metadata.FindNavigation(nameof(Signature.Functions))!
          .SetPropertyAccessMode(PropertyAccessMode.Field);
+    }
+}
+
+internal class WorkspaceConfig : IEntityTypeConfiguration<Workspace>
+{
+    public void Configure(EntityTypeBuilder<Workspace> b)
+    {
+        b.ToTable("workspaces");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.OwnerId).HasColumnName("owner_id").IsRequired();
+        b.Property(x => x.ParentId).HasColumnName("parent_id");
+        b.Property(x => x.Name).HasColumnName("name").HasMaxLength(Workspace.MaxNameLength).IsRequired();
+        b.Property(x => x.Description).HasColumnName("description");
+        b.HasOne<Workspace>().WithMany().HasForeignKey(x => x.ParentId).OnDelete(DeleteBehavior.SetNull);
+        b.HasIndex(x => new { x.OwnerId, x.ParentId });
     }
 }
 
@@ -428,6 +451,11 @@ internal class GenerationConfig : IEntityTypeConfiguration<Generation>
         b.Property(x => x.Source).HasColumnName("source").HasConversion<string>().HasMaxLength(20);
         b.Property(x => x.McpToolId).HasColumnName("mcp_tool_id");
         b.HasIndex(x => x.McpToolId);
+        // A run targets a signature OR a workspace; ScopeJson is what a
+        // workspace run used (see RunScope.ToStoredJson).
+        b.Property(x => x.WorkspaceId).HasColumnName("workspace_id");
+        b.Property(x => x.ScopeJson).HasColumnName("scope_json");
+        b.HasIndex(x => x.WorkspaceId);
         // Runtime artefacts under the function-catalogue architecture. The
         // legacy columns (setup_prompt / test_prompt / setup_script /
         // analyze_state_* / test_script / final_script) live on in the DB
@@ -457,7 +485,9 @@ internal class McpToolConfig : IEntityTypeConfiguration<McpTool>
         b.ToTable("mcp_tools");
         b.HasKey(x => x.Id);
         b.Property(x => x.OwnerId).HasColumnName("owner_id").IsRequired();
-        b.Property(x => x.SignatureId).HasColumnName("signature_id").IsRequired();
+        // A tool runs a signature OR a workspace: exactly one of these is set.
+        b.Property(x => x.SignatureId).HasColumnName("signature_id");
+        b.Property(x => x.WorkspaceId).HasColumnName("workspace_id");
         b.Property(x => x.Name).HasColumnName("name").HasMaxLength(80).IsRequired();
         b.Property(x => x.DisplayName).HasColumnName("display_name").HasMaxLength(120);
         b.Property(x => x.Description).HasColumnName("description");

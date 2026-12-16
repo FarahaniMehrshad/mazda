@@ -37,7 +37,11 @@ public record SignatureDto(
     // watching" only). The wizard hides the source-driven steps for them.
     bool HasSourceCode = true,
     // "AutoPilot" or "Manual" (SignatureModes): which pages the author sees.
-    string Mode = SignatureModes.Manual);
+    string Mode = SignatureModes.Manual,
+    // The workspace it sits in; null at the top of the shelf.
+    Guid? WorkspaceId = null,
+    // How many functions its catalogue has (the shelf and workspace pages show it).
+    int FunctionCount = 0);
 
 internal static class SignatureMapper
 {
@@ -50,7 +54,9 @@ internal static class SignatureMapper
             e.Origin.ToString().ToLowerInvariant())).ToList(),
         s.DependencyIds,
         !string.IsNullOrWhiteSpace(s.SourceCode),
-        s.Mode);
+        s.Mode,
+        s.WorkspaceId,
+        s.Functions.Count);
 
     internal static ElementOrigin ParseOrigin(string? raw, ElementOrigin fallback = ElementOrigin.Source)
     {
@@ -111,7 +117,10 @@ public record SaveSignatureCommand(
     IReadOnlyList<SignatureElementDto> Elements,
     // Only read on create: "AutoPilot" or "Manual" (the default). Switching an
     // existing signature goes through SetSignatureModeCommand.
-    string? Mode = null) : IRequest<Result<SignatureDto>>;
+    string? Mode = null,
+    // Only read on create: the workspace to put it in. Moving an existing
+    // signature goes through MoveSignatureToWorkspaceCommand.
+    Guid? WorkspaceId = null) : IRequest<Result<SignatureDto>>;
 
 public class SaveSignatureValidator : AbstractValidator<SaveSignatureCommand>
 {
@@ -128,7 +137,7 @@ public class SaveSignatureValidator : AbstractValidator<SaveSignatureCommand>
     }
 }
 
-public class SaveSignatureHandler(ISignatureRepository repo, ICurrentUser me, IUnitOfWork uow)
+public class SaveSignatureHandler(ISignatureRepository repo, IWorkspaceRepository workspaces, ICurrentUser me, IUnitOfWork uow)
     : IRequestHandler<SaveSignatureCommand, Result<SignatureDto>>
 {
     public async Task<Result<SignatureDto>> Handle(SaveSignatureCommand cmd, CancellationToken ct)
@@ -149,6 +158,12 @@ public class SaveSignatureHandler(ISignatureRepository repo, ICurrentUser me, IU
         {
             sig = Signature.Create(me.UserId.Value, cmd.Name, cmd.Source, cmd.Type);
             if (cmd.Mode is not null) sig.SetMode(cmd.Mode);
+            if (cmd.WorkspaceId is { } wsId && wsId != Guid.Empty)
+            {
+                if (await workspaces.FindByIdAsync(wsId, me.UserId.Value, ct) is null)
+                    return Result.Failure<SignatureDto>(Error.NotFound("Workspace"));
+                sig.MoveToWorkspace(wsId);
+            }
             await repo.AddAsync(sig, ct);
         }
 
@@ -268,7 +283,7 @@ public class DeleteSignatureHandler(ISignatureRepository repo, ICurrentUser me, 
 // ── Analyze a component file (LLM extraction) ─────────────────────
 // `Name` and `Description` are user overrides — when present they take
 // precedence over the LLM's SuggestedName / over an empty description.
-public record AnalyzeComponentCommand(string FileName, string Source, string? Description = null, string? Name = null) : IRequest<Result<SignatureDto>>;
+public record AnalyzeComponentCommand(string FileName, string Source, string? Description = null, string? Name = null, Guid? WorkspaceId = null) : IRequest<Result<SignatureDto>>;
 
 public class AnalyzeComponentValidator : AbstractValidator<AnalyzeComponentCommand>
 {
@@ -286,12 +301,16 @@ public class AnalyzeComponentValidator : AbstractValidator<AnalyzeComponentComma
 public class AnalyzeComponentHandler(
     IComponentAnalyzer analyzer,
     ISignatureRepository repo,
+    IWorkspaceRepository workspaces,
     ICurrentUser me,
     IUnitOfWork uow) : IRequestHandler<AnalyzeComponentCommand, Result<SignatureDto>>
 {
     public async Task<Result<SignatureDto>> Handle(AnalyzeComponentCommand cmd, CancellationToken ct)
     {
         if (me.UserId is null) return Result.Failure<SignatureDto>(Error.Validation("Not authenticated."));
+        var wsId = cmd.WorkspaceId is { } w && w != Guid.Empty ? w : (Guid?)null;
+        if (wsId is not null && await workspaces.FindByIdAsync(wsId.Value, me.UserId.Value, ct) is null)
+            return Result.Failure<SignatureDto>(Error.NotFound("Workspace"));
 
         ComponentAnalysisResult analysis;
         LlmUsageContext.SetSubject(LlmUsageKinds.SignatureAnalysis, null, $"analyze component: {cmd.FileName}");
@@ -306,6 +325,7 @@ public class AnalyzeComponentHandler(
         // Persist the actual bundled source code so deep re-analysis (interactive
         // OR informational) can re-call the LLM later without re-upload.
         sig.SetSourceCode(cmd.Source);
+        if (wsId is not null) sig.MoveToWorkspace(wsId);
         var elements = analysis.Elements
             .Select((e, i) => SignatureElement.Create(e.Selector, SignatureMapper.ParseCategory(e.Category), e.ElementType, e.Description, i, e.Logic))
             .ToList();

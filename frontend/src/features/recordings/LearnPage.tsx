@@ -4,8 +4,10 @@ import { ScreenShell, BtnPrimary, BtnGhost, Pill } from "@/shared/components/Pri
 import { TopBar } from "@/shared/components/TopBar";
 import { ApiError } from "@/shared/api/client";
 import type { ProposedElementDto, RecordingDto, RecordingProposalDto } from "@/shared/api/types";
+import { ProgressSteps, type PlannedStep } from "@/shared/components/ProgressSteps";
+import { formatElapsed, useShowsOwnProgress } from "@/shared/components/LlmActivityBar";
 import { isAutoPilot, useSignature } from "@/features/signatures/api";
-import { useGenerateFunctions, useSignatureFunctions } from "@/features/signatures/functionsApi";
+import { buildRunning, useBuildProgress, useGenerateFunctions, useSignatureFunctions } from "@/features/signatures/functionsApi";
 import { ModeSwitch, WizardBar } from "@/features/signatures/WizardBar";
 import { useCdpStatus } from "@/features/cdp/cdpApi";
 import {
@@ -54,6 +56,9 @@ export function LearnPage() {
 
   const list = recordings.data ?? [];
   const active = list.find((r) => r.status === "Recording" || r.status === "Stopping") ?? null;
+  const build = useFunctionBuild(id ?? "", list, setErr);
+  // AutoPilot shows learning and building step by step on this page.
+  useShowsOwnProgress(auto ? ["analyze recording", "generate catalogue", "repair catalogue"] : []);
 
   // Pre-fill the origin allowlist from the attached tab.
   const attachedOrigin = useMemo(() => {
@@ -139,7 +144,7 @@ export function LearnPage() {
               </div>
             </div>
             {auto ? (
-              <BuildFunctions sigId={id!} recordings={list} onError={setErr} />
+              <BuildFunctionsButtons build={build} />
             ) : (
               <div style={{ display: "flex", gap: 10 }}>
                 <BtnGhost onClick={() => navigate(`/signatures/${id}`)}>Elements</BtnGhost>
@@ -147,6 +152,7 @@ export function LearnPage() {
               </div>
             )}
           </div>
+          {auto && <BuildFunctionsPanel build={build} />}
 
           <div style={{ display: "flex", gap: 4, marginTop: 20, borderBottom: "1px solid var(--glass-stroke-2)" }}>
             {(
@@ -717,6 +723,7 @@ function RecordingList({
               {r.error}
             </div>
           )}
+          <LengthNote rec={r} plain={false} />
           {r.status === "Completed" && (
             <IntentAndUnderstanding
               rec={r}
@@ -828,6 +835,12 @@ function PlainRecordingList({
                 Mazda understood: {r.understanding}
               </div>
             )}
+            <LengthNote rec={r} plain />
+            {r.learnSteps && r.learnSteps.length > 0 && (
+              <div style={{ marginTop: 12 }}>
+                <ProgressSteps steps={r.learnSteps} planned={LEARN_STEPS} running={state === "learning"} />
+              </div>
+            )}
             {state === "failed" && (
               <div style={{ marginTop: 8, fontSize: 12, color: "#f0a89e", whiteSpace: "pre-wrap" }}>{r.learnError}</div>
             )}
@@ -843,6 +856,11 @@ function PlainRecordingList({
                     {state === "failed" ? "Try again" : "Learn now"}
                   </BtnGhost>
                 )}
+                {state === "learned" && r.outdated && (
+                  <BtnPrimary onClick={() => onRetry(r)} disabled={retry.isPending}>
+                    Learn again from all of it
+                  </BtnPrimary>
+                )}
                 <BtnGhost onClick={() => onDelete(r)}>Delete</BtnGhost>
               </div>
             )}
@@ -853,20 +871,64 @@ function PlainRecordingList({
   );
 }
 
+/** The steps of learning from a recording, in order; "wait" shows only when it happened. */
+const LEARN_STEPS: PlannedStep[] = [
+  { key: "read", text: "Read your recording" },
+  { key: "understand", text: "Understand what you did", slowAfter: 90, slowNote: "Still working: long recordings take the AI longer to read." },
+  { key: "check", text: "Check it against your recording" },
+  { key: "add", text: "Add it to your app" },
+];
+
+/** The steps of building functions, in order; "fix" happens only when a function breaks a rule. */
+const BUILD_STEPS: PlannedStep[] = [
+  { key: "gather", text: "Gather what Mazda learned" },
+  { key: "write", text: "Write the functions", slowAfter: 150, slowNote: "Still working: a page with many parts takes the AI longer." },
+  { key: "review", text: "Check them against Mazda's rules" },
+  { key: "fix", text: "Fix any that break a rule", slowAfter: 120, slowNote: "Still working on the fixes." },
+  { key: "save", text: "Save them" },
+];
+
+/**
+ * What Mazda could read of a long recording. The recording itself always ran
+ * to its end; past a size limit Mazda shortens steps, and only when that is
+ * not enough leaves out the last ones. Recordings read the old way used only
+ * their start: learning (or analyzing) again reads all of it.
+ */
+function LengthNote({ rec, plain }: { rec: RecordingDto; plain: boolean }) {
+  if (rec.status !== "Completed") return null;
+  const style = { marginTop: 8, fontSize: 12, lineHeight: 1.5 } as const;
+  if (rec.outdated)
+    return (
+      <div style={{ ...style, color: "#f0c58e" }}>
+        {plain
+          ? "Mazda learned only from the start of this recording: it was too long for how Mazda used to read recordings. Your recording is complete, and Mazda can now read all of it. Press “Learn again from all of it”."
+          : "Only the start of this recording was analyzed: it was too long for how episodes used to be built, and the end was dropped. The recording is complete; analyzing it again rebuilds its episodes from all of it."}
+      </div>
+    );
+  if (rec.omittedEpisodes)
+    return (
+      <div style={{ ...style, color: "#f0c58e" }}>
+        {plain
+          ? `This recording is long, so Mazda could not read its last ${rec.omittedEpisodes} steps, even shortened. Your recording is complete. Shorter recordings, one task each, work best.`
+          : `Too long to read whole: the last ${rec.omittedEpisodes} episodes were left out, even after shortening ${rec.briefEpisodes ?? 0}. The recording itself is complete; split long tasks into shorter recordings.`}
+      </div>
+    );
+  if (rec.briefEpisodes && !plain)
+    return (
+      <div style={{ ...style, color: "var(--text-3)" }}>
+        {rec.briefEpisodes} episodes were shortened to fit (mostly repeats); every step is still there.
+      </div>
+    );
+  return null;
+}
+
 /**
  * AutoPilot's one step from learning to functions. Waits until every recording
  * has been learned from; once functions exist it rebuilds them, which replaces
- * them (and their validation fixes), so it asks first.
+ * them (and their validation fixes), so it asks first. Its buttons sit in the
+ * page header; its steps get a full-width panel under it.
  */
-function BuildFunctions({
-  sigId,
-  recordings,
-  onError,
-}: {
-  sigId: string;
-  recordings: RecordingDto[];
-  onError: (msg: string) => void;
-}) {
+function useFunctionBuild(sigId: string, recordings: RecordingDto[], onError: (msg: string) => void) {
   const navigate = useNavigate();
   const fns = useSignatureFunctions(sigId);
   const generate = useGenerateFunctions(sigId);
@@ -876,34 +938,67 @@ function BuildFunctions({
     return s === "recording" || (s === "learning" && !r.autoLearnSectionId);
   });
   const learned = recordings.some((r) => learnState(r) === "learned");
+  // The build's steps: polled while it runs, kept on screen after it ends
+  // (briefly on success, until the next build on failure).
+  const [showSteps, setShowSteps] = useState(false);
+  const [finishing, setFinishing] = useState(false);
+  const progress = useBuildProgress(sigId, generate.isPending || finishing);
+  // A build started before this page loaded (reload mid-build) shows too.
+  const serverBuilding = buildRunning(progress.data);
+  // Once seen running here, its result stays on screen too.
+  useEffect(() => {
+    if (serverBuilding) setShowSteps(true);
+  }, [serverBuilding]);
+  const running = generate.isPending || finishing || serverBuilding;
+  const steps = showSteps || serverBuilding ? progress.data ?? [] : [];
 
   const onBuild = async () => {
     if (have && !confirm("Rebuild every function from what Mazda has learned? This replaces the current functions, including fixes validation made.")) return;
+    setShowSteps(true);
     try {
       await generate.mutateAsync();
+      // Let the last step and "N functions are ready" show before moving on.
+      setFinishing(true);
+      await progress.refetch();
+      await new Promise((r) => setTimeout(r, 1800));
       navigate(`/signatures/${sigId}/functions`);
     } catch (e) {
+      await progress.refetch();
       onError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setFinishing(false);
     }
   };
 
+  return {
+    sigId, have, busy, learned, running, steps, onBuild,
+    showPanel: showSteps || serverBuilding,
+    hide: () => setShowSteps(false),
+  };
+}
+
+type FunctionBuild = ReturnType<typeof useFunctionBuild>;
+
+function BuildFunctionsButtons({ build }: { build: FunctionBuild }) {
+  const navigate = useNavigate();
+  const { have, busy, learned, running, onBuild, sigId } = build;
   return (
-    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6, flex: "0 0 auto" }}>
       <div style={{ display: "flex", gap: 10 }}>
         {have && <BtnGhost onClick={() => navigate(`/signatures/${sigId}/functions`)}>Functions →</BtnGhost>}
         {have ? (
-          <BtnGhost onClick={onBuild} disabled={busy || generate.isPending || !learned}>
-            {generate.isPending ? "Rebuilding…" : "Rebuild functions"}
+          <BtnGhost onClick={onBuild} disabled={busy || running || !learned}>
+            {running ? "Rebuilding…" : "Rebuild functions"}
           </BtnGhost>
         ) : (
-          <BtnPrimary onClick={onBuild} disabled={busy || generate.isPending || !learned}>
-            {generate.isPending ? "Building functions…" : "Build functions →"}
+          <BtnPrimary onClick={onBuild} disabled={busy || running || !learned}>
+            {running ? "Building functions…" : "Build functions →"}
           </BtnPrimary>
         )}
       </div>
       <div style={{ fontSize: 11, color: "var(--text-4)" }}>
-        {generate.isPending
-          ? "This takes a minute or two."
+        {running
+          ? "This usually takes a few minutes."
           : busy
             ? "Waiting for Mazda to finish learning…"
             : !learned
@@ -912,6 +1007,41 @@ function BuildFunctions({
       </div>
     </div>
   );
+}
+
+function BuildFunctionsPanel({ build }: { build: FunctionBuild }) {
+  const { running, steps, showPanel, hide } = build;
+  if (!showPanel) return null;
+  const startedAt = steps[0]?.startedAt;
+  const failed = steps.some((s) => s.failed);
+  return (
+    <div className="mz-glass mz-fade-in" style={{ marginTop: 20, padding: "16px 18px 18px" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
+        <div className="mz-eyebrow" style={{ flex: 1 }}>
+          {running ? "BUILDING FUNCTIONS" : failed ? "THE LAST BUILD STOPPED" : "FUNCTIONS BUILT"}
+        </div>
+        {startedAt && <TotalTime since={startedAt} until={running ? null : steps[steps.length - 1]?.endedAt ?? null} />}
+        {!running && <BtnGhost onClick={hide}>Hide</BtnGhost>}
+      </div>
+      {steps.length === 0 ? (
+        <div style={{ fontSize: 12, color: "var(--text-3)" }}>Starting…</div>
+      ) : (
+        <ProgressSteps steps={steps} planned={BUILD_STEPS} running={running} layout="row" />
+      )}
+    </div>
+  );
+}
+
+/** Time since a job started, ticking while it runs. */
+function TotalTime({ since, until }: { since: string; until: string | null }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (until) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [until]);
+  const secs = ((until ? Date.parse(until) : now) - Date.parse(since)) / 1000;
+  return <span style={{ fontSize: 11.5, color: "var(--text-3)", fontVariantNumeric: "tabular-nums" }}>{formatElapsed(secs)} in all</span>;
 }
 
 /**

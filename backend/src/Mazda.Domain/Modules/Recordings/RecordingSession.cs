@@ -150,6 +150,23 @@ public class RecordingSession : Entity
         Touch();
     }
 
+    /// <summary>
+    /// The episodes, rebuilt from this recording's stored events by a newer
+    /// builder. What was learned from the old episodes is forgotten (the
+    /// proposal and "applied"), so it is learned from again; elements already
+    /// added to the signature stay.
+    /// </summary>
+    public void RebuildEpisodes(string episodesJson, int actionCount, bool truncated)
+    {
+        EpisodesJson = episodesJson ?? string.Empty;
+        ActionCount = actionCount;
+        Truncated = truncated;
+        ProposalJson = string.Empty;
+        AppliedAt = null;
+        LearnError = string.Empty;
+        Touch();
+    }
+
     public void SetProposal(string proposalJson) { ProposalJson = proposalJson ?? string.Empty; Touch(); }
 
     public void MarkApplied() { AppliedAt = DateTime.UtcNow; LearnError = string.Empty; Touch(); }

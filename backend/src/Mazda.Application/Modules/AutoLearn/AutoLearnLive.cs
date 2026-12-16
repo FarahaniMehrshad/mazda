@@ -36,6 +36,19 @@ public interface ISectionControl
     /// <summary>The size limit is reached: closes the open section and opens its next part.</summary>
     Task<LiveSection> RolloverAsync(string reason, CancellationToken ct);
 
+    /// <summary>
+    /// Runs <paramref name="work"/> with nothing recording: an open section's
+    /// part is closed first (as a split) and its next part opened afterwards.
+    /// With no section open it just runs. <paramref name="why"/> is the split's note.
+    /// </summary>
+    Task<T> OutsideRecordingAsync<T>(string why, Func<CancellationToken, Task<T>> work, CancellationToken ct);
+
+    /// <summary>
+    /// Something that set the page up without being recorded (a function Mazda
+    /// already has). The next recording opened says it started from there.
+    /// </summary>
+    void NoteSetup(string line);
+
     /// <summary>Events the open section's recorder has captured so far.</summary>
     int RecordedEvents();
 }
@@ -83,6 +96,10 @@ public sealed class LiveRun
     public DateTime Deadline { get; set; } = DateTime.MaxValue;
     public CancellationTokenSource Cts { get; } = new();
     public IBrowserDriver? Driver { get; set; }
+    /// <summary>The attached tab, for running functions on it.</summary>
+    public Mazda.Application.Common.Abstractions.CdpTarget? Target { get; set; }
+    /// <summary>The functions Mazda already has elsewhere in the app, which the agent may use.</summary>
+    public Mazda.Application.Modules.Workspaces.UsableCatalogue Usable { get; set; } = Mazda.Application.Modules.Workspaces.UsableCatalogue.Empty;
     public ISectionControl? Sections { get; set; }
     public SectionLimits Limits { get; set; } = SectionLimits.Default;
     public ExplorationLedger Ledger { get; } = new();

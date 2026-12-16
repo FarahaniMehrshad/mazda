@@ -55,6 +55,13 @@ public class Signature : Entity
     /// </summary>
     public string Mode { get; private set; } = SignatureModes.Manual;
 
+    /// <summary>
+    /// The workspace this signature sits in, like a file in a folder; null at
+    /// the top of the shelf. Moving it changes nothing about the signature
+    /// itself, only which workspace runs include its functions.
+    /// </summary>
+    public Guid? WorkspaceId { get; private set; }
+
     private readonly List<SignatureElement> _elements = new();
     public IReadOnlyList<SignatureElement> Elements => _elements;
 
@@ -105,6 +112,13 @@ public class Signature : Entity
         Touch();
     }
     public bool IsAutoPilot => Mode == SignatureModes.AutoPilot;
+
+    /// <summary>Put the signature in a workspace, or at the top of the shelf with null.</summary>
+    public void MoveToWorkspace(Guid? workspaceId)
+    {
+        WorkspaceId = workspaceId == Guid.Empty ? null : workspaceId;
+        Touch();
+    }
 
     public void Rename(string name) { Name = name.Trim(); Touch(); }
     public void SetSourceCode(string? code) { SourceCode = code ?? string.Empty; Touch(); }

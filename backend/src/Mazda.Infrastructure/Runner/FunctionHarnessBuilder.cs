@@ -80,11 +80,10 @@ internal static class FunctionHarnessBuilder
     // ── Public entry points ──────────────────────────────────────────
 
     public static string BuildGatherHarness(
-        Signature signature,
-        IReadOnlyList<Signature>? dependencies,
+        RunScope scope,
         CdpTarget target)
     {
-        var stateFunctions = Enumerate(signature, dependencies)
+        var stateFunctions = Enumerate(scope)
             .Where(f => f.Kind == FunctionKind.State)
             .ToList();
 
@@ -146,12 +145,11 @@ internal static class FunctionHarnessBuilder
     }
 
     public static string BuildExecuteHarness(
-        Signature signature,
-        IReadOnlyList<Signature>? dependencies,
+        RunScope scope,
         Plan plan,
         CdpTarget target)
     {
-        var actionFunctions = Enumerate(signature, dependencies)
+        var actionFunctions = Enumerate(scope)
             .Where(f => f.Kind == FunctionKind.Action)
             .ToList();
 
@@ -510,7 +508,7 @@ internal static class FunctionHarnessBuilder
         string argsJson,
         CdpTarget target)
     {
-        var all = Enumerate(signature, dependencies).ToList();
+        var all = Enumerate(RunScope.ForSignature(signature, dependencies)).ToList();
 
         var sb = new StringBuilder();
         AppendPreamble(sb, testName: "mazda fn-test", target);
@@ -746,38 +744,17 @@ internal static class FunctionHarnessBuilder
     }
 
     /// <summary>
-    /// Flatten root signature + optional dependencies into a single list of
-    /// <see cref="CataloguedFunction"/>, with dependency-owned functions
-    /// namespaced by the dependency's signature name.
+    /// Flatten a run scope into a single list of <see cref="CataloguedFunction"/>,
+    /// each under the qualified name <see cref="RunScope"/> gives it (bare for
+    /// the root of a signature run, <c>Namespace.Function</c> otherwise).
     /// </summary>
-    private static IEnumerable<CataloguedFunction> Enumerate(
-        Signature root,
-        IReadOnlyList<Signature>? dependencies)
-    {
-        foreach (var fn in root.Functions.OrderBy(f => f.Order))
-        {
-            yield return new CataloguedFunction(
-                QualifiedName: fn.Name,
-                RawName: fn.Name,
-                Kind: fn.Kind,
-                ParamNames: ExtractParamNames(fn.ParametersJsonSchema),
-                Body: fn.Body);
-        }
-        if (dependencies is null) yield break;
-        foreach (var dep in dependencies)
-        {
-            var ns = SanitizeNamespace(dep.Name);
-            foreach (var fn in dep.Functions.OrderBy(f => f.Order))
-            {
-                yield return new CataloguedFunction(
-                    QualifiedName: $"{ns}.{fn.Name}",
-                    RawName: fn.Name,
-                    Kind: fn.Kind,
-                    ParamNames: ExtractParamNames(fn.ParametersJsonSchema),
-                    Body: fn.Body);
-            }
-        }
-    }
+    private static IEnumerable<CataloguedFunction> Enumerate(RunScope scope)
+        => scope.Functions.Select(f => new CataloguedFunction(
+            QualifiedName: f.QualifiedName,
+            RawName: f.Function.Name,
+            Kind: f.Function.Kind,
+            ParamNames: ExtractParamNames(f.Function.ParametersJsonSchema),
+            Body: f.Function.Body));
 
     /// <summary>
     /// Pull the top-level property names out of a JSON Schema doc. We only
@@ -844,17 +821,6 @@ internal static class FunctionHarnessBuilder
             else sb.Append('_');
         }
         return sb.ToString();
-    }
-
-    /// <summary>
-    /// Sanitize a signature name for use as a namespace prefix. Same rules
-    /// as <see cref="Slug"/>, applied to whitespace-collapsed input.
-    /// </summary>
-    private static string SanitizeNamespace(string name)
-    {
-        var trimmed = new string(name.Where(c => !char.IsWhiteSpace(c)).ToArray());
-        var slug = Slug(trimmed);
-        return string.IsNullOrEmpty(slug) ? "dep" : slug;
     }
 
     /// <summary>

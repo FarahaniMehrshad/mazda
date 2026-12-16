@@ -195,8 +195,7 @@ public class LlmPlanGenerator(ILlmGateway llm) : IPlanGenerator
         """;
 
     public async Task<PlanGenerationResult> GeneratePlanAsync(
-        Signature signature,
-        IReadOnlyList<Signature>? dependencies,
+        RunScope scope,
         GatheredState state,
         string userPrompt,
         CancellationToken ct = default)
@@ -206,32 +205,22 @@ public class LlmPlanGenerator(ILlmGateway llm) : IPlanGenerator
         // benefits from a strong instruction-follower.
         var chat = await llm.ChatAsync(LlmTier.Generator, "plan", ct);
 
-        var actionCatalogue = BuildActionCatalogue(signature, dependencies);
+        var validCalls = scope.Functions
+            .Where(f => f.Function.Kind == FunctionKind.Action)
+            .Select(f => f.QualifiedName)
+            .ToHashSet(StringComparer.Ordinal);
         // Empty catalogue is an actionable failure: no functions → no plan
         // is possible. Surface a clean exception so the caller returns a
         // validation error rather than making a pointless LLM round-trip.
-        if (actionCatalogue.Count == 0)
+        if (validCalls.Count == 0)
         {
-            throw new InvalidOperationException(
-                "Signature has no ACTION functions. Generate a catalogue first, " +
-                "or add at least one action function by hand before running.");
+            throw new InvalidOperationException(scope.Kind == RunScopeKind.Workspace
+                ? "None of the signatures in this workspace has an ACTION function. Generate their catalogues first."
+                : "Signature has no ACTION functions. Generate a catalogue first, " +
+                  "or add at least one action function by hand before running.");
         }
 
-        var payload = JsonSerializer.Serialize(new
-        {
-            signature = new
-            {
-                name = signature.Name,
-                type = signature.Type,
-                humanDescription = signature.HumanDescription,
-            },
-            state = TryParse(state.StateJson) ?? JsonDocument.Parse("{}").RootElement,
-            actions = actionCatalogue,
-        }, new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-        });
+        var payload = BuildPayload(scope, state);
 
         var userMsg =
             $"Compose a plan that fulfils this prompt.\n\n" +
@@ -241,7 +230,7 @@ public class LlmPlanGenerator(ILlmGateway llm) : IPlanGenerator
         var completion = await chat.CompleteChatSafeAsync(
             new List<ChatMessage>
             {
-                new SystemChatMessage(SystemPrompt),
+                new SystemChatMessage(scope.Kind == RunScopeKind.Workspace ? SystemPrompt + WorkspaceRules : SystemPrompt),
                 new UserChatMessage(userMsg),
             },
             new ChatCompletionOptions
@@ -256,7 +245,7 @@ public class LlmPlanGenerator(ILlmGateway llm) : IPlanGenerator
         Plan plan;
         try
         {
-            plan = ParseAndValidate(raw, actionCatalogue);
+            plan = ParseAndValidate(raw, validCalls);
         }
         catch (JsonException ex)
         {
@@ -301,45 +290,103 @@ public class LlmPlanGenerator(ILlmGateway llm) : IPlanGenerator
     internal static bool IsEnglishOnly(string? text)
         => string.IsNullOrEmpty(text) || text.All(c => !char.IsLetter(c) || c < '\u0250');
 
-    /// <summary>
-    /// Build the action-only view of the catalogue that the LLM sees.
-    /// Namespaced qualified names for dependency-owned functions mirror
-    /// the runtime <see cref="FunctionHarnessBuilder"/> convention exactly
-    /// — a plan step's `call` MUST use the same string.
-    /// </summary>
-    private static IReadOnlyList<object> BuildActionCatalogue(
-        Signature signature,
-        IReadOnlyList<Signature>? dependencies)
+    private static readonly JsonSerializerOptions PayloadJson = new()
     {
-        var list = new List<object>();
-        foreach (var fn in signature.Functions.Where(f => f.Kind == FunctionKind.Action).OrderBy(f => f.Order))
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    /// <summary>
+    /// The context the planner reads. A signature run keeps the shape it has
+    /// always had (signature, state, flat actions). A workspace run gets the
+    /// workspace tree instead: each workspace with its name and description,
+    /// the signatures in it with their descriptions and actions.
+    /// </summary>
+    internal static string BuildPayload(RunScope scope, GatheredState state)
+    {
+        var stateElem = TryParse(state.StateJson) ?? JsonDocument.Parse("{}").RootElement;
+        if (scope.Kind == RunScopeKind.Signature)
         {
-            list.Add(new
+            var root = scope.RootSignature!;
+            return JsonSerializer.Serialize(new
             {
-                name = fn.Name,
-                description = fn.Description,
-                preconditions = string.IsNullOrWhiteSpace(fn.Preconditions) ? null : fn.Preconditions,
-                parameters = TryParse(fn.ParametersJsonSchema),
-            });
-        }
-        if (dependencies is not null)
-        {
-            foreach (var dep in dependencies)
-            {
-                foreach (var fn in dep.Functions.Where(f => f.Kind == FunctionKind.Action).OrderBy(f => f.Order))
+                signature = new
                 {
-                    list.Add(new
-                    {
-                        name = $"{Namespace(dep.Name)}.{fn.Name}",
-                        description = fn.Description,
-                        preconditions = string.IsNullOrWhiteSpace(fn.Preconditions) ? null : fn.Preconditions,
-                        parameters = TryParse(fn.ParametersJsonSchema),
-                    });
-                }
-            }
+                    name = root.Name,
+                    type = root.Type,
+                    humanDescription = root.HumanDescription,
+                },
+                state = stateElem,
+                actions = scope.Functions.Where(f => f.Function.Kind == FunctionKind.Action).Select(ActionView).ToList(),
+            }, PayloadJson);
         }
-        return list;
+
+        var inTree = scope.Workspaces.Select(w => w.Id).ToHashSet();
+        var nameById = scope.Signatures.ToDictionary(s => s.Signature.Id, s => s.Signature.Name);
+        object SignatureView(ScopedSignature s) => new
+        {
+            name = s.Signature.Name,
+            @namespace = s.Namespace,
+            description = string.IsNullOrWhiteSpace(s.Signature.HumanDescription) ? null : s.Signature.HumanDescription,
+            usedBy = s.UsedBy.Count == 0 ? null : s.UsedBy.Select(id => nameById.GetValueOrDefault(id, "?")).ToList(),
+            actions = scope.Functions
+                .Where(f => f.Owner == s && f.Function.Kind == FunctionKind.Action)
+                .Select(ActionView).ToList(),
+        };
+        object WorkspaceView(ScopeWorkspace w) => new
+        {
+            name = w.Name,
+            description = string.IsNullOrWhiteSpace(w.Description) ? null : w.Description,
+            signatures = scope.Signatures.Where(s => s.WorkspaceId == w.Id).Select(SignatureView).ToList(),
+            workspaces = scope.Workspaces.Where(c => c.ParentId == w.Id).Select(WorkspaceView).ToList(),
+        };
+        var top = scope.Workspaces.FirstOrDefault(w => w.Id == scope.TargetId);
+        // Dependencies that live outside the workspace (or nowhere) still
+        // belong to the run: list them on their own, with who uses them.
+        var outside = scope.Signatures
+            .Where(s => s.WorkspaceId is not { } id || !inTree.Contains(id))
+            .Select(SignatureView).ToList();
+        return JsonSerializer.Serialize(new
+        {
+            workspace = top is null ? null : WorkspaceView(top),
+            embeddedComponents = outside.Count == 0 ? null : outside,
+            state = stateElem,
+        }, PayloadJson);
     }
+
+    private static object ActionView(ScopedFunction f) => new
+    {
+        name = f.QualifiedName,
+        description = f.Function.Description,
+        preconditions = string.IsNullOrWhiteSpace(f.Function.Preconditions) ? null : f.Function.Preconditions,
+        parameters = TryParse(f.Function.ParametersJsonSchema),
+    };
+
+    private const string WorkspaceRules = """
+
+
+        ── WORKSPACE RUNS ──
+        This run targets a WORKSPACE: a part of one app made of several
+        sections. Instead of a flat `actions` list, the context has a
+        `workspace` tree. Each workspace has a name and a description, the
+        signatures in it (one per component or section, each with its own
+        description and `actions`) and its child workspaces. `embeddedComponents`,
+        when present, are components the signatures use; their actions are
+        callable too.
+          • Every action name is qualified: `Namespace.Function`, exactly as
+            listed. Never call a bare function name.
+          • State keys use the same qualified names.
+          • Only the sections relevant to the request are included. A section
+            that is not on screen right now usually shows empty state or
+            `__mz_error`; that does not mean it is broken. When the request
+            needs a section that is not on screen and an action opens it (a
+            navigation action), call that action first, then the section's
+            actions.
+          • Never invent indexes or values for a section whose state you could
+            not read. If an argument can only come from such a state and no
+            description or the prompt gives it, return an empty plan and say
+            which section must be opened first.
+        """;
 
     /// <summary>
     /// Validate the LLM output shape and cross-check that every step's
@@ -348,19 +395,8 @@ public class LlmPlanGenerator(ILlmGateway llm) : IPlanGenerator
     /// — doing it here would duplicate the runtime check and require a
     /// JSON-Schema library on the app-server side.
     /// </summary>
-    private static Plan ParseAndValidate(string raw, IReadOnlyList<object> actionCatalogue)
+    private static Plan ParseAndValidate(string raw, IReadOnlySet<string> validCalls)
     {
-        // Build a set of valid call names from the catalogue view we sent.
-        var validCalls = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var a in actionCatalogue)
-        {
-            // We built these anonymous objects ourselves so we know the
-            // shape; reflect into `name`.
-            var nameProp = a.GetType().GetProperty("name");
-            var nameStr = nameProp?.GetValue(a) as string;
-            if (!string.IsNullOrWhiteSpace(nameStr)) validCalls.Add(nameStr);
-        }
-
         using var doc = JsonDocument.Parse(raw);
         var root = doc.RootElement;
         if (root.ValueKind != JsonValueKind.Object)
@@ -435,22 +471,5 @@ public class LlmPlanGenerator(ILlmGateway llm) : IPlanGenerator
         {
             return null;
         }
-    }
-
-    /// <summary>
-    /// Sanitize a dependency signature's name for use as a plan-side
-    /// namespace prefix. MUST produce the same string as
-    /// <c>FunctionHarnessBuilder.SanitizeNamespace</c> so the plan the LLM
-    /// composes matches the identifiers the harness emits. Kept as a small
-    /// local copy rather than cross-project reference so the LLM layer and
-    /// runner layer stay independently testable.
-    /// </summary>
-    private static string Namespace(string name)
-    {
-        var trimmed = new string(name.Where(c => !char.IsWhiteSpace(c)).ToArray());
-        var sb = new System.Text.StringBuilder(trimmed.Length);
-        foreach (var c in trimmed) sb.Append(char.IsLetterOrDigit(c) ? c : '_');
-        var slug = sb.ToString();
-        return string.IsNullOrEmpty(slug) ? "dep" : slug;
     }
 }

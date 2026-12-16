@@ -52,9 +52,64 @@ export interface SignatureDto {
    * recordings are learned from by themselves. Manual: every page, as before.
    */
   mode?: SignatureMode;
+  /** The workspace it sits in; null at the top of the shelf. */
+  workspaceId?: string | null;
+  /** How many functions its catalogue has. */
+  functionCount?: number;
 }
 
 export type SignatureMode = "AutoPilot" | "Manual";
+
+// ── Workspaces ───────────────────────────────────────────────────────
+
+/**
+ * A folder of signatures and other workspaces, usually one section of an app.
+ * The API returns a flat list; build the tree from `parentId`. Counts are of
+ * this workspace's own signatures, not of its children's.
+ */
+export interface WorkspaceDto {
+  id: string;
+  name: string;
+  description: string;
+  parentId: string | null;
+  signatureCount: number;
+  functionCount: number;
+  updatedAt: string;
+}
+
+export interface CatalogueFunctionDto {
+  name: string;
+  kind: "State" | "Action";
+  description: string;
+}
+
+export interface CatalogueSignatureDto {
+  id: string;
+  name: string;
+  description: string;
+  functions: CatalogueFunctionDto[];
+}
+
+/** Every function a workspace run can use, grouped by workspace and signature. */
+export interface WorkspaceCatalogueDto {
+  id: string;
+  name: string;
+  description: string;
+  signatures: CatalogueSignatureDto[];
+  workspaces: WorkspaceCatalogueDto[];
+}
+
+/**
+ * What a workspace run used (GenerationDto.scopeJson): the signatures the
+ * section picker chose, the names their functions were called by, the
+ * workspace tree, and why.
+ */
+export interface StoredRunScope {
+  name: string;
+  reasoning: string | null;
+  workspaces: { id: string; name: string; parentId: string | null }[];
+  signatures: { id: string; name: string; namespace: string; workspaceId: string | null; usedBy?: string[] | null }[];
+}
 
 export interface SignatureDependencyDto {
   id: string;
@@ -134,8 +189,11 @@ export type ExecutionStatus = "Idle" | "Running" | "Passed" | "FailedTest" | "Er
 
 export interface McpToolDto {
   id: string;
-  signatureId: string;
-  signatureName: string;
+  /** Exactly one of signatureId / workspaceId is set: what the tool runs. */
+  signatureId: string | null;
+  workspaceId: string | null;
+  /** The name of the signature or workspace the tool runs. */
+  targetName: string;
   name: string;
   displayName: string;
   description: string;
@@ -154,7 +212,11 @@ export interface McpToolDto {
 
 export interface GenerationDto {
   id: string;
-  signatureId: string;
+  /** Exactly one of signatureId / workspaceId is set: what the run targets. */
+  signatureId: string | null;
+  workspaceId?: string | null;
+  /** Workspace runs: what the section picker chose (see StoredRunScope). */
+  scopeJson?: string | null;
   /** The natural-language prompt the planner LLM saw. */
   prompt: string;
   /**
@@ -439,6 +501,24 @@ export interface RecordingDto {
   learnError?: string;
   /** AutoPilot: Mazda is learning from it right now. */
   learning?: boolean;
+  /** Steps Mazda shortened so the whole recording fits what it reads at once. */
+  briefEpisodes?: number;
+  /** The last steps left out because even shortened they did not fit. */
+  omittedEpisodes?: number;
+  /** Read the old way: only its start was used. Learning (or analyzing) again reads all of it. */
+  outdated?: boolean;
+  /** AutoPilot: the steps of learning from it, while it runs and for a while after. */
+  learnSteps?: ProgressStepDto[] | null;
+}
+
+/** One step of a long job (learning from a recording, building functions). */
+export interface ProgressStepDto {
+  key: string;
+  text: string;
+  detail: string;
+  startedAt: string;
+  endedAt: string | null;
+  failed: boolean;
 }
 
 export interface RecordingEpisodesDto {

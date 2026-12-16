@@ -244,10 +244,12 @@ public sealed class ValidationToolbox(
         }
     }
 
-    private static string RunText(SignatureFunction fn, string argsJson, FunctionTestOutcome o, PageSnapshot? before, PageSnapshot? after, LiveValidationCall? call)
+    /// <summary>A function run as the agent reads it; auto-learn's use_function answers the same way.</summary>
+    internal static string RunText(SignatureFunction fn, string argsJson, FunctionTestOutcome o, PageSnapshot? before, PageSnapshot? after,
+        LiveValidationCall? call, string? displayName = null)
     {
         var sb = new System.Text.StringBuilder();
-        sb.Append(fn.Name).Append('(').Append(Clip(argsJson, 300)).Append(')');
+        sb.Append(displayName ?? fn.Name).Append('(').Append(Clip(argsJson, 300)).Append(')');
         if (o.Ok) sb.Append(": ran without error in ").Append(o.DurationMs).AppendLine(" ms.");
         else
         {

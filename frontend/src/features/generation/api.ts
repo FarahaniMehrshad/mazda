@@ -14,16 +14,23 @@ import type { ForensicsBundle, GenerationDto } from "@/shared/api/types";
  * `/api/generations/{id}/execution/stream` — parse `__MZ_EVENT__ {...}`
  * lines.
  */
+/** What a run targets: one signature (with its dependencies) or a whole workspace. */
+export type RunTarget = { kind: "signature"; id: string } | { kind: "workspace"; id: string };
+
 export const generationApi = {
   recent: (take = 20) => api.get<GenerationDto[]>(`/api/generations/recent?take=${take}`),
   get: (id: string) => api.get<GenerationDto>(`/api/generations/${id}`),
-  plan: (signatureId: string, prompt: string) =>
-    api.post<GenerationDto>("/api/generations/plan", { signatureId, prompt }),
+  plan: (target: RunTarget, prompt: string) =>
+    api.post<GenerationDto>("/api/generations/plan", {
+      signatureId: target.kind === "signature" ? target.id : null,
+      workspaceId: target.kind === "workspace" ? target.id : null,
+      prompt,
+    }),
   execute: (id: string) =>
     api.post<GenerationDto>(`/api/generations/${id}/execute`, {}),
-  /** Stops the planning in progress on this signature; the pending plan request then returns it as Stopped. */
-  stopPlan: (signatureId: string) =>
-    api.post<boolean>(`/api/generations/plan/stop?signature=${encodeURIComponent(signatureId)}`, {}),
+  /** Stops the planning in progress on this signature or workspace; the pending plan request then returns it as Stopped. */
+  stopPlan: (target: RunTarget) =>
+    api.post<boolean>(`/api/generations/plan/stop?${target.kind}=${encodeURIComponent(target.id)}`, {}),
   /** Stops a run in the browser: the step that is running is cut off, the rest do not run. */
   stop: (id: string) => api.post<boolean>(`/api/generations/${id}/stop`, {}),
   forensics: (id: string) => api.get<ForensicsBundle>(`/api/generations/${id}/forensics`),
@@ -65,14 +72,14 @@ function invalidate(qc: ReturnType<typeof useQueryClient>) {
 export function usePlanRun() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ signatureId, prompt }: { signatureId: string; prompt: string }) =>
-      generationApi.plan(signatureId, prompt),
+    mutationFn: ({ target, prompt }: { target: RunTarget; prompt: string }) =>
+      generationApi.plan(target, prompt),
     onSuccess: invalidate(qc),
   });
 }
 
 export function useStopPlan() {
-  return useMutation({ mutationFn: (signatureId: string) => generationApi.stopPlan(signatureId) });
+  return useMutation({ mutationFn: (target: RunTarget) => generationApi.stopPlan(target) });
 }
 
 export function useStopRun() {

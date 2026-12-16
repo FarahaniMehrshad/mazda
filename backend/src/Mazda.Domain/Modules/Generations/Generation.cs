@@ -55,7 +55,19 @@ public enum GenerationSource { Wizard, Mcp }
 public class Generation : Entity
 {
     public Guid OwnerId { get; private set; }
-    public Guid SignatureId { get; private set; }
+    /// <summary>The signature a signature run targets; null for a workspace run.</summary>
+    public Guid? SignatureId { get; private set; }
+
+    /// <summary>The workspace a workspace run targets; null for a signature run.</summary>
+    public Guid? WorkspaceId { get; private set; }
+
+    /// <summary>
+    /// For a workspace run: the signatures the section picker chose, the names
+    /// their functions were called by, the workspace tree and the picker's
+    /// reasoning (see <c>RunScope.ToStoredJson</c>). Execution rebuilds its
+    /// scope from this. Null for signature runs and before the pick.
+    /// </summary>
+    public string? ScopeJson { get; private set; }
 
     /// <summary>How this generation was created. Wizard by default.</summary>
     public GenerationSource Source { get; private set; } = GenerationSource.Wizard;
@@ -114,6 +126,24 @@ public class Generation : Entity
     public DateTime? ExecutionEndedAt { get; private set; }
 
     private Generation() { }
+
+    /// <summary>A run over every signature beneath a workspace.</summary>
+    public static Generation CreateForWorkspace(Guid ownerId, Guid workspaceId, string prompt)
+    {
+        if (workspaceId == Guid.Empty) throw new ArgumentException("Workspace required.", nameof(workspaceId));
+        return new Generation
+        {
+            OwnerId = ownerId,
+            WorkspaceId = workspaceId,
+            Prompt = (prompt ?? string.Empty).Trim(),
+        };
+    }
+
+    public void RecordScope(string json)
+    {
+        ScopeJson = json;
+        Touch();
+    }
 
     public static Generation Create(Guid ownerId, Guid signatureId, string prompt)
     {

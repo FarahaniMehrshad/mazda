@@ -13,7 +13,7 @@ public class ExecuteHarnessTests
         var sig = Signature.Create(Guid.NewGuid(), "Demo", null, null);
         sig.AddFunction(SignatureFunction.Create("DoThing", FunctionKind.Action, "does a thing", "{}", "{}", body, 0));
         var plan = new Plan(null, Enumerable.Range(1, steps).Select(i => new PlanStep($"s{i}", "DoThing", "{}")).ToList());
-        return FunctionHarnessBuilder.BuildExecuteHarness(sig, null, plan, new CdpTarget(9333, null));
+        return FunctionHarnessBuilder.BuildExecuteHarness(RunScope.ForSignature(sig, null), plan, new CdpTarget(9333, null));
     }
 
     [Fact]

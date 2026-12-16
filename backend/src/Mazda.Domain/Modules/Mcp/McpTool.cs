@@ -23,7 +23,10 @@ namespace Mazda.Domain.Modules.Mcp;
 public class McpTool : Entity
 {
     public Guid OwnerId { get; private set; }
-    public Guid SignatureId { get; private set; }
+    /// <summary>The signature the tool runs; null when it runs a workspace.</summary>
+    public Guid? SignatureId { get; private set; }
+    /// <summary>The workspace the tool runs; null when it runs a signature.</summary>
+    public Guid? WorkspaceId { get; private set; }
     public string Name { get; private set; } = null!;
     public string DisplayName { get; private set; } = string.Empty;
 
@@ -56,7 +59,8 @@ public class McpTool : Entity
 
     public static McpTool Create(
         Guid ownerId,
-        Guid signatureId,
+        Guid? signatureId,
+        Guid? workspaceId,
         string name,
         string displayName,
         string? description,
@@ -64,13 +68,14 @@ public class McpTool : Entity
         bool enabled)
     {
         if (ownerId == Guid.Empty) throw new ArgumentException("Owner required.", nameof(ownerId));
-        if (signatureId == Guid.Empty) throw new ArgumentException("Signature required.", nameof(signatureId));
+        CheckTarget(signatureId, workspaceId);
         if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Name required.", nameof(name));
 
         return new McpTool
         {
             OwnerId = ownerId,
-            SignatureId = signatureId,
+            SignatureId = Normalize(signatureId),
+            WorkspaceId = Normalize(workspaceId),
             Name = name.Trim().ToLowerInvariant(),
             DisplayName = string.IsNullOrWhiteSpace(displayName) ? name.Trim() : displayName.Trim(),
             Description = description?.Trim() ?? string.Empty,
@@ -87,11 +92,23 @@ public class McpTool : Entity
         Touch();
     }
 
-    public void Retarget(Guid signatureId)
+    /// <summary>Point the tool at a signature or at a workspace (exactly one).</summary>
+    public void Retarget(Guid? signatureId, Guid? workspaceId)
     {
-        if (signatureId == Guid.Empty) throw new ArgumentException("Signature required.", nameof(signatureId));
-        SignatureId = signatureId;
+        CheckTarget(signatureId, workspaceId);
+        SignatureId = Normalize(signatureId);
+        WorkspaceId = Normalize(workspaceId);
         Touch();
+    }
+
+    private static Guid? Normalize(Guid? id) => id == Guid.Empty ? null : id;
+
+    private static void CheckTarget(Guid? signatureId, Guid? workspaceId)
+    {
+        var hasSig = Normalize(signatureId) is not null;
+        var hasWs = Normalize(workspaceId) is not null;
+        if (hasSig == hasWs)
+            throw new ArgumentException("A tool runs either a signature or a workspace: give exactly one.");
     }
 
     public void SetDescription(string? description) { Description = description?.Trim() ?? string.Empty; Touch(); }

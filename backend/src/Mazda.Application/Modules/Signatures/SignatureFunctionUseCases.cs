@@ -154,7 +154,9 @@ public class GenerateFunctionCatalogueHandler(
     IEffectiveSignatureResolver resolver,
     IFunctionCatalogueGenerator generator,
     ICurrentUser me,
-    IUnitOfWork uow)
+    IUnitOfWork uow,
+    CatalogueBuilds builds,
+    Mazda.Application.Modules.Workspaces.WorkspaceNeighbours neighbours)
     : IRequestHandler<GenerateFunctionCatalogueCommand, Result<IReadOnlyList<SignatureFunctionDto>>>
 {
     public async Task<Result<IReadOnlyList<SignatureFunctionDto>>> Handle(
@@ -163,8 +165,18 @@ public class GenerateFunctionCatalogueHandler(
         if (me.UserId is null)
             return Result.Failure<IReadOnlyList<SignatureFunctionDto>>(
                 Error.Validation("Not authenticated."));
+        // However it ends (an error, a dropped request), the page must not show it running.
+        try { return await BuildAsync(cmd, ct); }
+        finally { CatalogueBuilds.EndIfOpen(_progress); }
+    }
 
-        var sig = await repo.FindByIdAsync(cmd.SignatureId, me.UserId.Value, ct);
+    /// <summary>This request's build progress, once it started; the handler is per request.</summary>
+    private StepProgress? _progress;
+
+    private async Task<Result<IReadOnlyList<SignatureFunctionDto>>> BuildAsync(
+        GenerateFunctionCatalogueCommand cmd, CancellationToken ct)
+    {
+        var sig = await repo.FindByIdAsync(cmd.SignatureId, me.UserId!.Value, ct);
         if (sig is null)
             return Result.Failure<IReadOnlyList<SignatureFunctionDto>>(Error.NotFound("Signature"));
 
@@ -181,8 +193,14 @@ public class GenerateFunctionCatalogueHandler(
         // Recorded episodes are behavioural grounding: what actually appeared
         // after each action and which requests fired. Newest first, capped so
         // a pile of long sessions can't blow the context window.
-        var recordedEpisodes = RecordingGrounding.Compose(
-            await recordings.ListGroundingEpisodesAsync(sig.Id, ct));
+        var progress = _progress = builds.Start(me.UserId!.Value, sig.Id);
+        var grounding = await recordings.ListGroundingEpisodesAsync(sig.Id, ct);
+        var recordedEpisodes = RecordingGrounding.Compose(grounding);
+        // What other signatures of the app already do: the catalogue must not do it again.
+        var usable = await neighbours.ForSignatureAsync(sig.Id, me.UserId!.Value, ct);
+        var elsewhere = ExistingFunctions(usable);
+        progress.Begin("gather", "Gathering what Mazda learned",
+            GatherDetail(sig, grounding.Count, recordedEpisodes?.Count ?? 0, elsewhere.Count));
 
         // Resolve transitive dependencies so bodies that need to reach into an
         // embedded component's selectors get accurate context. The resolver
@@ -193,7 +211,7 @@ public class GenerateFunctionCatalogueHandler(
         IReadOnlyList<Signature>? deps = null;
         if (sig.DependencyIds.Count > 0)
         {
-            var effective = await resolver.ResolveAsync(sig.Id, me.UserId.Value, ct);
+            var effective = await resolver.ResolveAsync(sig.Id, me.UserId!.Value, ct);
             deps = effective?
                 .Where(s => s.Id != sig.Id)
                 .ToList();
@@ -203,10 +221,12 @@ public class GenerateFunctionCatalogueHandler(
         try
         {
             LlmUsageContext.SetSubject(LlmUsageKinds.Catalogue, sig.Id, $"{sig.Name}: function catalogue");
-            result = await generator.GenerateAsync(sig, deps, recordedEpisodes, ct);
+            result = await generator.GenerateAsync(sig, deps, recordedEpisodes, ct, new CatalogueBuilds.Reporter(progress),
+                elsewhere.Count > 0 ? elsewhere : null);
         }
         catch (InvalidOperationException ex)
         {
+            progress.Finish(false, "The AI's answer was not a usable set of functions. Build again.");
             // Validation-shaped failures from the generator (unknown kind,
             // duplicate name, missing body, unparseable JSON) — surface as a
             // 400 rather than a 502 because the LLM's output was structurally
@@ -216,9 +236,11 @@ public class GenerateFunctionCatalogueHandler(
         }
         catch (Exception ex)
         {
+            progress.Finish(false, ExceptionMessage.Describe(ex));
             return Result.Failure<IReadOnlyList<SignatureFunctionDto>>(
                 Error.External($"Function catalogue generator failed: {ExceptionMessage.Describe(ex)}"));
         }
+        progress.Begin("save", "Saving them");
 
         // Map to entities in the order the generator returned them — that
         // order is meaningful (state functions first, then actions, roughly
@@ -236,8 +258,33 @@ public class GenerateFunctionCatalogueHandler(
             .Select(f => f.ToDto())
             .ToList();
 
+        progress.Finish(true, $"{dtos.Count} {(dtos.Count == 1 ? "function is" : "functions are")} ready.");
         return Result.Success<IReadOnlyList<SignatureFunctionDto>>(dtos);
     }
+
+    /// <summary>"40 parts of the page, and 3 recordings of how they behave."</summary>
+    internal static string GatherDetail(Signature sig, int recordings, int used, int reusable = 0)
+    {
+        var n = sig.Elements.Count;
+        var text = $"{n} {(n == 1 ? "part" : "parts")} of the page";
+        if (used > 0)
+            text += $", and {used} {(used == 1 ? "recording" : "recordings")} of how they behave" +
+                    (recordings > used ? $" (the newest {used} of {recordings}, to keep it small)" : "");
+        text += ".";
+        if (reusable > 0)
+            text += $" {reusable} {(reusable == 1 ? "function" : "functions")} elsewhere in the app won't be written again.";
+        return text;
+    }
+
+    /// <summary>The usable functions as the generator reads them, nearest first.</summary>
+    internal static IReadOnlyList<ExistingFunction> ExistingFunctions(Mazda.Application.Modules.Workspaces.UsableCatalogue usable)
+        => usable.Functions.Select(f => new ExistingFunction(
+                f.QualifiedName,
+                f.Function.Kind.ToString(),
+                Mazda.Application.Modules.Workspaces.UsableCatalogue.FirstSentence(f.Function.Description),
+                Mazda.Application.Modules.Workspaces.UsableCatalogue.Parameters(f.Function.ParametersJsonSchema),
+                f.Owner.Path))
+            .ToList();
 }
 
 // ── Shared name-parse helper ─────────────────────────────────────────
@@ -598,7 +645,7 @@ public class TestSignatureFunctionHandler(
         IReadOnlyList<Signature>? deps = null;
         if (sig.DependencyIds.Count > 0)
         {
-            var effective = await resolver.ResolveAsync(sig.Id, me.UserId.Value, ct);
+            var effective = await resolver.ResolveAsync(sig.Id, me.UserId!.Value, ct);
             deps = effective?.Where(s => s.Id != sig.Id).ToList();
         }
 
@@ -735,7 +782,7 @@ public class FixSignatureFunctionHandler(
         IReadOnlyList<Signature>? deps = null;
         if (sig.DependencyIds.Count > 0)
         {
-            var effective = await resolver.ResolveAsync(sig.Id, me.UserId.Value, ct);
+            var effective = await resolver.ResolveAsync(sig.Id, me.UserId!.Value, ct);
             deps = effective?.Where(s => s.Id != sig.Id).ToList();
         }
 

@@ -8,6 +8,7 @@ using Mazda.Application.Common.Abstractions;
 using Mazda.Application.Modules.Cdp;
 using Mazda.Domain.Common;
 using Mazda.Domain.Modules.Generations;
+using Mazda.Application.Modules.Workspaces;
 
 namespace Mazda.Application.Modules.Generations;
 
@@ -18,7 +19,7 @@ namespace Mazda.Application.Modules.Generations;
 /// </summary>
 public record GenerationDto(
     Guid Id,
-    Guid SignatureId,
+    Guid? SignatureId,
     string Prompt,
     string? GatheredStateJson,
     string? PlanJson,
@@ -33,7 +34,9 @@ public record GenerationDto(
     DateTime? ExecutionEndedAt,
     DateTime CreatedAt,
     DateTime UpdatedAt,
-    bool HasForensics = false);
+    bool HasForensics = false,
+    Guid? WorkspaceId = null,
+    string? ScopeJson = null);
 
 internal static class GenerationMapper
 {
@@ -50,7 +53,9 @@ internal static class GenerationMapper
         g.ExecutionStatus, g.ExitCode, g.ExecutionLog,
         g.ExecutionStartedAt, g.ExecutionEndedAt,
         g.CreatedAt, g.UpdatedAt,
-        HasForensics: !string.IsNullOrEmpty(g.ForensicsJson));
+        HasForensics: !string.IsNullOrEmpty(g.ForensicsJson),
+        WorkspaceId: g.WorkspaceId,
+        ScopeJson: g.ScopeJson);
 
     /// <summary>
     /// Wire form of a <see cref="GatheredState"/>. Uses <c>state</c> as the
@@ -150,23 +155,27 @@ internal static class GenerationMapper
 // are populated; execution is a separate ExecuteRunCommand so the user
 // gets a chance to review the plan before it runs.
 
-public record PlanRunCommand(Guid SignatureId, string Prompt) : IRequest<Result<GenerationDto>>;
+/// <summary>Plan a run on a signature or on a workspace: give exactly one of the two ids.</summary>
+public record PlanRunCommand(Guid? SignatureId, string Prompt, Guid? WorkspaceId = null) : IRequest<Result<GenerationDto>>;
 
 public class PlanRunValidator : AbstractValidator<PlanRunCommand>
 {
     public PlanRunValidator()
     {
-        RuleFor(x => x.SignatureId).NotEmpty();
+        RuleFor(x => x).Must(x => (x.SignatureId is { } s && s != Guid.Empty) ^ (x.WorkspaceId is { } w && w != Guid.Empty))
+            .WithMessage("Give either a signature or a workspace to run, not both.");
         RuleFor(x => x.Prompt).NotEmpty().MaximumLength(50_000);
     }
 }
 
 public class PlanRunHandler(
     ISignatureRepository signatures,
+    IWorkspaceRepository workspaces,
     IGenerationRepository generations,
-    IEffectiveSignatureResolver effective,
+    RunScopeLoader scopes,
     IStateGatherer gatherer,
     IPlanGenerator planner,
+    IScopeSelector selector,
     IUserSettingsRepository userSettings,
     ICdpClient cdp,
     ITraceStore traces,
@@ -177,22 +186,39 @@ public class PlanRunHandler(
     public async Task<Result<GenerationDto>> Handle(PlanRunCommand cmd, CancellationToken ct)
     {
         if (me.UserId is null) return Result.Failure<GenerationDto>(Error.Validation("Not authenticated."));
+        var owner = me.UserId.Value;
 
-        var sig = await signatures.FindByIdAsync(cmd.SignatureId, me.UserId.Value, ct);
-        if (sig is null) return Result.Failure<GenerationDto>(Error.NotFound("Signature"));
+        RunScope? scope;
+        Generation gen;
+        Guid targetId;
+        if (cmd.WorkspaceId is { } wsId && wsId != Guid.Empty)
+        {
+            if (await workspaces.FindByIdAsync(wsId, owner, ct) is null)
+                return Result.Failure<GenerationDto>(Error.NotFound("Workspace"));
+            scope = await scopes.ForWorkspaceAsync(wsId, owner, ct);
+            if (scope is null || !scope.HasActions)
+                return Result.Failure<GenerationDto>(Error.Validation(
+                    "No signature in this workspace has action functions yet. Build the functions of its signatures first."));
+            gen = Generation.CreateForWorkspace(owner, wsId, cmd.Prompt);
+            targetId = wsId;
+        }
+        else
+        {
+            var sig = await signatures.FindByIdAsync(cmd.SignatureId!.Value, owner, ct);
+            if (sig is null) return Result.Failure<GenerationDto>(Error.NotFound("Signature"));
 
-        // A signature without a catalogue can't be planned against — the
-        // planner has nothing to compose. Fail early with a clear message
-        // rather than making an LLM call that would return an empty plan.
-        if (sig.Functions.Count == 0)
-            return Result.Failure<GenerationDto>(Error.Validation(
-                "Signature has no function catalogue. Generate one via " +
-                "POST /api/signatures/{id}/functions/generate first."));
+            // A signature without a catalogue can't be planned against — the
+            // planner has nothing to compose. Fail early with a clear message
+            // rather than making an LLM call that would return an empty plan.
+            if (sig.Functions.Count == 0)
+                return Result.Failure<GenerationDto>(Error.Validation(
+                    "Signature has no function catalogue. Generate one via " +
+                    "POST /api/signatures/{id}/functions/generate first."));
+            scope = await scopes.ForSignatureAsync(sig.Id, owner, ct);
+            gen = Generation.Create(owner, sig.Id, cmd.Prompt);
+            targetId = sig.Id;
+        }
 
-        var effectiveSigs = await effective.ResolveAsync(sig.Id, me.UserId.Value, ct);
-        var deps = effectiveSigs?.Where(s => s.Id != sig.Id).ToList();
-
-        var gen = Generation.Create(me.UserId.Value, sig.Id, cmd.Prompt);
         gen.MarkGenerating();
         await generations.AddAsync(gen, ct);
         await uow.SaveChangesAsync(ct);
@@ -201,8 +227,7 @@ public class PlanRunHandler(
         var trace = TraceContext.Begin("plan", "gather + plan: " + (cmd.Prompt.Length > 80 ? cmd.Prompt[..80] + "…" : cmd.Prompt));
         var root = trace.Span("gather state and plan");
         // The author can stop it from the Run page (POST …/plan/stop); the AI call ends with it.
-        using var stop = stops.BeginPlan(me.UserId.Value, sig.Id, ct);
-        var owner = me.UserId.Value;
+        using var stop = stops.BeginPlan(owner, targetId, ct);
         ct = stop.Token;
         try
         {
@@ -210,7 +235,7 @@ public class PlanRunHandler(
             using (trace.Span("find the attached browser tab", TraceCategory.Startup))
             {
                 var (t, cdpError) = await CdpTargetResolver.ResolveValidatedAsync(
-                    userSettings, cdp, me.UserId.Value, ct);
+                    userSettings, cdp, owner, ct);
                 if (cdpError is not null)
                 {
                     gen.MarkFailed(cdpError);
@@ -219,9 +244,36 @@ public class PlanRunHandler(
                 }
                 target = t;
             }
+
+            var tokens = 0;
+            if (scope!.Kind == RunScopeKind.Workspace)
+            {
+                ScopeSelection pick;
+                using (trace.Span("pick sections (LLM)"))
+                {
+                    var page = await WorkspaceRunSteps.CurrentPageAsync(cdp, target, ct);
+                    pick = await selector.SelectAsync(scope, cmd.Prompt, page?.Url, page?.Title, ct);
+                }
+                tokens += pick.TokensUsed;
+                scope = scope.NarrowForPlanning(pick.Namespaces);
+                gen.RecordScope(scope.ToStoredJson(pick.Reasoning));
+                if (pick.Namespaces.Count == 0)
+                {
+                    gen.RecordPlan(GenerationMapper.SerializePlan(new Plan(pick.Reasoning, Array.Empty<PlanStep>())));
+                    gen.MarkDeclined(string.IsNullOrWhiteSpace(pick.Reasoning)
+                        ? "Nothing in this workspace can do this request."
+                        : pick.Reasoning!, tokens);
+                    using (trace.Span("save", TraceCategory.Db))
+                        await uow.SaveChangesAsync(ct);
+                    return Result.Success(gen.ToDto());
+                }
+                using (trace.Span("save", TraceCategory.Db))
+                    await uow.SaveChangesAsync(ct);
+            }
+
             GatheredState state;
             using (trace.Span("gather state"))
-                state = await gatherer.GatherAsync(sig, deps, target, ct);
+                state = await gatherer.GatherAsync(scope, target, ct);
             gen.RecordGatheredState(GenerationMapper.SerializeGatheredState(state));
             // Persist between phases so the UI can render the state
             // snapshot even if the plan call hangs or the browser is slow.
@@ -230,10 +282,11 @@ public class PlanRunHandler(
 
             PlanGenerationResult planResult;
             using (trace.Span("plan (LLM)"))
-                planResult = await planner.GeneratePlanAsync(sig, deps, state, cmd.Prompt, ct);
+                planResult = await planner.GeneratePlanAsync(scope, state, cmd.Prompt, ct);
+            tokens += planResult.TokensUsed;
             gen.RecordPlan(GenerationMapper.SerializePlan(planResult.Plan));
-            if (planResult.Plan.NothingToDo is { } nothing) gen.MarkDeclined(nothing, planResult.TokensUsed);
-            else gen.MarkReady(planResult.TokensUsed);
+            if (planResult.Plan.NothingToDo is { } nothing) gen.MarkDeclined(nothing, tokens);
+            else gen.MarkReady(tokens);
             using (trace.Span("save", TraceCategory.Db))
                 await uow.SaveChangesAsync(ct);
 
@@ -276,6 +329,24 @@ public class PlanRunHandler(
     }
 }
 
+/// <summary>Small steps the Run page and MCP share for workspace runs.</summary>
+public static class WorkspaceRunSteps
+{
+    /// <summary>The attached tab's address and title, for the section picker. Null when unknown.</summary>
+    public static async Task<CdpTab?> CurrentPageAsync(ICdpClient cdp, CdpTarget target, CancellationToken ct)
+    {
+        try
+        {
+            var tabs = await cdp.ListTabsAsync(target.Port, ct);
+            return target.TargetId is { } id ? tabs.FirstOrDefault(t => t.TargetId == id) : tabs.FirstOrDefault();
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return null; // only a hint for the picker; never fail the run over it
+        }
+    }
+}
+
 // ── Execute a planned run ────────────────────────────────────────────
 // Fire-and-forget: kicks off the interpreter on a background task, returns
 // the DTO immediately. The frontend subscribes to the SSE stream on
@@ -293,9 +364,8 @@ public class ExecuteRunValidator : AbstractValidator<ExecuteRunCommand>
 }
 
 public class ExecuteRunHandler(
-    ISignatureRepository signatures,
     IGenerationRepository generations,
-    IEffectiveSignatureResolver effective,
+    RunScopeLoader scopes,
     IPlanInterpreter interpreter,
     IExecutionRegistry registry,
     IUserSettingsRepository userSettings,
@@ -325,11 +395,13 @@ public class ExecuteRunHandler(
         if (registry.IsRunning(gen.Id))
             return Result.Failure<GenerationDto>(Error.Validation("This run is already executing."));
 
-        var sig = await signatures.FindByIdAsync(gen.SignatureId, me.UserId.Value, CancellationToken.None);
-        if (sig is null) return Result.Failure<GenerationDto>(Error.NotFound("Signature"));
-
-        var effectiveSigs = await effective.ResolveAsync(sig.Id, me.UserId.Value, CancellationToken.None);
-        var deps = effectiveSigs?.Where(s => s.Id != sig.Id).ToList();
+        // A workspace run executes with the signatures it planned with, under
+        // the same names (stored at planning time).
+        var runScope = await scopes.ForGenerationAsync(gen, CancellationToken.None);
+        if (runScope is null)
+            return Result.Failure<GenerationDto>(gen.WorkspaceId is null
+                ? Error.NotFound("Signature")
+                : Error.Validation("A section this workspace run was planned with is gone (or none was stored). Plan it again."));
 
         // Deserialize the persisted artefacts once up front, so a corrupt
         // blob fails cleanly here (400) rather than crashing the background
@@ -376,7 +448,7 @@ public class ExecuteRunHandler(
             var root = trace.Span("run the plan");
             try
             {
-                var envelope = await interpreter.ExecuteAsync(runId, sig, deps, plan, state, target, stop.Token);
+                var envelope = await interpreter.ExecuteAsync(runId, runScope, plan, state, target, stop.Token);
 
                 // Terminal execution status derived from the envelope's outcome.
                 // We fold Ok → Passed and Failed → FailedTest because the
@@ -462,17 +534,17 @@ public class ExecuteRunHandler(
 
 // ── Stop planning, or stop a run ─────────────────────────────────────
 
-/// <summary>Stops the author's planning on this signature (the AI call ends too).</summary>
-public record StopPlanCommand(Guid SignatureId) : IRequest<Result<bool>>;
+/// <summary>Stops the author's planning on this signature or workspace (the AI call ends too).</summary>
+public record StopPlanCommand(Guid TargetId) : IRequest<Result<bool>>;
 
 public class StopPlanHandler(RunStops stops, ICurrentUser me) : IRequestHandler<StopPlanCommand, Result<bool>>
 {
     public Task<Result<bool>> Handle(StopPlanCommand cmd, CancellationToken ct)
     {
         if (me.UserId is null) return Task.FromResult(Result.Failure<bool>(Error.Validation("Not authenticated.")));
-        return Task.FromResult(stops.StopPlan(me.UserId.Value, cmd.SignatureId)
+        return Task.FromResult(stops.StopPlan(me.UserId.Value, cmd.TargetId)
             ? Result.Success(true)
-            : Result.Failure<bool>(Error.Conflict("Nothing is being planned for this signature.")));
+            : Result.Failure<bool>(Error.Conflict("Nothing is being planned here.")));
     }
 }
 

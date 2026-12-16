@@ -3,7 +3,9 @@ import { api } from "@/shared/api/client";
 import type { McpToolDto } from "@/shared/api/types";
 
 export interface McpToolInput {
-  signatureId: string;
+  /** Give exactly one: the signature or the workspace the tool runs. */
+  signatureId?: string | null;
+  workspaceId?: string | null;
   name: string;
   displayName: string;
   description?: string;

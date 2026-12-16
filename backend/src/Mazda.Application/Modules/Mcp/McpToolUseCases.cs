@@ -10,15 +10,21 @@ using Mazda.Domain.Common;
 using Mazda.Domain.Modules.Signatures;
 using Mazda.Domain.Modules.Generations;
 using Mazda.Domain.Modules.Mcp;
+using Mazda.Application.Modules.Workspaces;
 
 namespace Mazda.Application.Modules.Mcp;
 
 // ── DTOs ──────────────────────────────────────────────────────────
 
+/// <summary>
+/// A tool runs a signature or a workspace: exactly one of the two ids is set.
+/// <see cref="TargetName"/> is that signature's or workspace's name.
+/// </summary>
 public record McpToolDto(
     Guid Id,
-    Guid SignatureId,
-    string SignatureName,
+    Guid? SignatureId,
+    Guid? WorkspaceId,
+    string TargetName,
     string Name,
     string DisplayName,
     string Description,
@@ -29,8 +35,8 @@ public record McpToolDto(
 
 internal static class McpToolMapper
 {
-    public static McpToolDto ToDto(this McpTool t, string signatureName) => new(
-        t.Id, t.SignatureId, signatureName,
+    public static McpToolDto ToDto(this McpTool t, string targetName) => new(
+        t.Id, t.SignatureId, t.WorkspaceId, targetName,
         t.Name, t.DisplayName, t.Description,
         t.DefaultPrompt,
         t.Enabled, t.CreatedAt, t.UpdatedAt);
@@ -53,6 +59,23 @@ internal static class McpToolMapper
     }
 }
 
+/// <summary>Looks up what a tool runs: a signature or a workspace of the owner.</summary>
+public sealed class McpTargets(ISignatureRepository signatures, IWorkspaceRepository workspaces)
+{
+    public static bool ExactlyOne(Guid? signatureId, Guid? workspaceId)
+        => (signatureId is { } s && s != Guid.Empty) ^ (workspaceId is { } w && w != Guid.Empty);
+
+    /// <summary>The target's name, or null when it does not exist (or is not the owner's).</summary>
+    public async Task<string?> NameAsync(Guid? signatureId, Guid? workspaceId, Guid ownerId, CancellationToken ct)
+    {
+        if (signatureId is { } sid && sid != Guid.Empty)
+            return (await signatures.FindByIdAsync(sid, ownerId, ct))?.Name;
+        if (workspaceId is { } wid && wid != Guid.Empty)
+            return (await workspaces.FindByIdAsync(wid, ownerId, ct))?.Name;
+        return null;
+    }
+}
+
 // ── List ──────────────────────────────────────────────────────────
 
 public record ListMcpToolsQuery() : IRequest<Result<IReadOnlyList<McpToolDto>>>;
@@ -60,6 +83,7 @@ public record ListMcpToolsQuery() : IRequest<Result<IReadOnlyList<McpToolDto>>>;
 public class ListMcpToolsHandler(
     IMcpToolRepository tools,
     ISignatureRepository signatures,
+    IWorkspaceRepository workspaces,
     ICurrentUser me) : IRequestHandler<ListMcpToolsQuery, Result<IReadOnlyList<McpToolDto>>>
 {
     public async Task<Result<IReadOnlyList<McpToolDto>>> Handle(ListMcpToolsQuery _, CancellationToken ct)
@@ -71,7 +95,8 @@ public class ListMcpToolsHandler(
         // once and indexing is fine here.
         var sigs = await signatures.ListAsync(me.UserId.Value, ct);
         var byId = sigs.ToDictionary(s => s.Id, s => s.Name);
-        var dtos = list.Select(t => t.ToDto(byId.GetValueOrDefault(t.SignatureId, "(deleted)"))).ToList();
+        foreach (var w in await workspaces.ListAsync(me.UserId.Value, ct)) byId[w.Id] = w.Name;
+        var dtos = list.Select(t => t.ToDto(byId.GetValueOrDefault(t.SignatureId ?? t.WorkspaceId ?? Guid.Empty, "(deleted)"))).ToList();
         return Result.Success<IReadOnlyList<McpToolDto>>(dtos);
     }
 }
@@ -82,7 +107,7 @@ public record GetMcpToolQuery(Guid Id) : IRequest<Result<McpToolDto>>;
 
 public class GetMcpToolHandler(
     IMcpToolRepository tools,
-    ISignatureRepository signatures,
+    McpTargets targets,
     ICurrentUser me) : IRequestHandler<GetMcpToolQuery, Result<McpToolDto>>
 {
     public async Task<Result<McpToolDto>> Handle(GetMcpToolQuery q, CancellationToken ct)
@@ -90,26 +115,27 @@ public class GetMcpToolHandler(
         if (me.UserId is null) return Result.Failure<McpToolDto>(Error.Validation("Not authenticated."));
         var t = await tools.FindByIdAsync(q.Id, me.UserId.Value, ct);
         if (t is null) return Result.Failure<McpToolDto>(Error.NotFound("Tool"));
-        var sig = await signatures.FindByIdAsync(t.SignatureId, me.UserId.Value, ct);
-        return Result.Success(t.ToDto(sig?.Name ?? "(deleted)"));
+        return Result.Success(t.ToDto(await targets.NameAsync(t.SignatureId, t.WorkspaceId, me.UserId.Value, ct) ?? "(deleted)"));
     }
 }
 
 // ── Create ────────────────────────────────────────────────────────
 
 public record CreateMcpToolCommand(
-    Guid SignatureId,
+    Guid? SignatureId,
     string Name,
     string DisplayName,
     string? Description,
     string? DefaultPrompt,
-    bool Enabled) : IRequest<Result<McpToolDto>>;
+    bool Enabled,
+    Guid? WorkspaceId = null) : IRequest<Result<McpToolDto>>;
 
 public class CreateMcpToolValidator : AbstractValidator<CreateMcpToolCommand>
 {
     public CreateMcpToolValidator()
     {
-        RuleFor(x => x.SignatureId).NotEmpty();
+        RuleFor(x => x).Must(x => McpTargets.ExactlyOne(x.SignatureId, x.WorkspaceId))
+            .WithMessage("Pick either a signature or a workspace for the tool to run.");
         RuleFor(x => x.Name).NotEmpty().MaximumLength(80);
         RuleFor(x => x.DisplayName).MaximumLength(120);
         RuleFor(x => x.Description).MaximumLength(10_000).When(x => x.Description is not null);
@@ -119,27 +145,27 @@ public class CreateMcpToolValidator : AbstractValidator<CreateMcpToolCommand>
 
 public class CreateMcpToolHandler(
     IMcpToolRepository tools,
-    ISignatureRepository signatures,
+    McpTargets targets,
     ICurrentUser me,
     IUnitOfWork uow) : IRequestHandler<CreateMcpToolCommand, Result<McpToolDto>>
 {
     public async Task<Result<McpToolDto>> Handle(CreateMcpToolCommand cmd, CancellationToken ct)
     {
         if (me.UserId is null) return Result.Failure<McpToolDto>(Error.Validation("Not authenticated."));
-        var sig = await signatures.FindByIdAsync(cmd.SignatureId, me.UserId.Value, ct);
-        if (sig is null) return Result.Failure<McpToolDto>(Error.NotFound("Signature"));
+        var targetName = await targets.NameAsync(cmd.SignatureId, cmd.WorkspaceId, me.UserId.Value, ct);
+        if (targetName is null) return Result.Failure<McpToolDto>(Error.NotFound(cmd.WorkspaceId is null ? "Signature" : "Workspace"));
 
         var canonical = McpToolMapper.SanitizeName(cmd.Name);
         var existing = await tools.FindByNameAsync(canonical, me.UserId.Value, ct);
         if (existing is not null) return Result.Failure<McpToolDto>(Error.Validation($"Tool name '{canonical}' is already taken."));
 
         var tool = McpTool.Create(
-            me.UserId.Value, sig.Id, canonical,
+            me.UserId.Value, cmd.SignatureId, cmd.WorkspaceId, canonical,
             string.IsNullOrWhiteSpace(cmd.DisplayName) ? canonical : cmd.DisplayName,
             cmd.Description, cmd.DefaultPrompt, cmd.Enabled);
         await tools.AddAsync(tool, ct);
         await uow.SaveChangesAsync(ct);
-        return Result.Success(tool.ToDto(sig.Name));
+        return Result.Success(tool.ToDto(targetName));
     }
 }
 
@@ -147,19 +173,21 @@ public class CreateMcpToolHandler(
 
 public record UpdateMcpToolCommand(
     Guid Id,
-    Guid SignatureId,
+    Guid? SignatureId,
     string Name,
     string DisplayName,
     string? Description,
     string? DefaultPrompt,
-    bool Enabled) : IRequest<Result<McpToolDto>>;
+    bool Enabled,
+    Guid? WorkspaceId = null) : IRequest<Result<McpToolDto>>;
 
 public class UpdateMcpToolValidator : AbstractValidator<UpdateMcpToolCommand>
 {
     public UpdateMcpToolValidator()
     {
         RuleFor(x => x.Id).NotEmpty();
-        RuleFor(x => x.SignatureId).NotEmpty();
+        RuleFor(x => x).Must(x => McpTargets.ExactlyOne(x.SignatureId, x.WorkspaceId))
+            .WithMessage("Pick either a signature or a workspace for the tool to run.");
         RuleFor(x => x.Name).NotEmpty().MaximumLength(80);
         RuleFor(x => x.DisplayName).MaximumLength(120);
         RuleFor(x => x.Description).MaximumLength(10_000).When(x => x.Description is not null);
@@ -169,7 +197,7 @@ public class UpdateMcpToolValidator : AbstractValidator<UpdateMcpToolCommand>
 
 public class UpdateMcpToolHandler(
     IMcpToolRepository tools,
-    ISignatureRepository signatures,
+    McpTargets targets,
     ICurrentUser me,
     IUnitOfWork uow) : IRequestHandler<UpdateMcpToolCommand, Result<McpToolDto>>
 {
@@ -178,8 +206,8 @@ public class UpdateMcpToolHandler(
         if (me.UserId is null) return Result.Failure<McpToolDto>(Error.Validation("Not authenticated."));
         var tool = await tools.FindByIdAsync(cmd.Id, me.UserId.Value, ct);
         if (tool is null) return Result.Failure<McpToolDto>(Error.NotFound("Tool"));
-        var sig = await signatures.FindByIdAsync(cmd.SignatureId, me.UserId.Value, ct);
-        if (sig is null) return Result.Failure<McpToolDto>(Error.NotFound("Signature"));
+        var targetName = await targets.NameAsync(cmd.SignatureId, cmd.WorkspaceId, me.UserId.Value, ct);
+        if (targetName is null) return Result.Failure<McpToolDto>(Error.NotFound(cmd.WorkspaceId is null ? "Signature" : "Workspace"));
 
         var canonical = McpToolMapper.SanitizeName(cmd.Name);
         if (canonical != tool.Name)
@@ -190,12 +218,12 @@ public class UpdateMcpToolHandler(
         }
 
         tool.Rename(canonical, string.IsNullOrWhiteSpace(cmd.DisplayName) ? canonical : cmd.DisplayName);
-        if (tool.SignatureId != cmd.SignatureId) tool.Retarget(cmd.SignatureId);
+        tool.Retarget(cmd.SignatureId, cmd.WorkspaceId);
         tool.SetDescription(cmd.Description);
         tool.SetDefaultPrompt(cmd.DefaultPrompt);
         tool.SetEnabled(cmd.Enabled);
         await uow.SaveChangesAsync(ct);
-        return Result.Success(tool.ToDto(sig.Name));
+        return Result.Success(tool.ToDto(targetName));
     }
 }
 
@@ -255,9 +283,10 @@ public record InvokeMcpToolCommand(
 
 public class InvokeMcpToolHandler(
     IMcpToolRepository tools,
-    ISignatureRepository signatures,
     IGenerationRepository generations,
-    IEffectiveSignatureResolver effective,
+    RunScopeLoader scopes,
+    IScopeSelector selector,
+    ICdpClient cdp,
     IStateGatherer gatherer,
     IPlanGenerator planner,
     IPlanInterpreter interpreter,
@@ -268,19 +297,21 @@ public class InvokeMcpToolHandler(
     public async Task<Result<McpInvocationResult>> Handle(InvokeMcpToolCommand cmd, CancellationToken ct)
     {
         if (me.UserId is null) return Result.Failure<McpInvocationResult>(Error.Validation("Not authenticated."));
+        var owner = me.UserId.Value;
 
-        var tool = await tools.FindByIdAsync(cmd.ToolId, me.UserId.Value, ct);
+        var tool = await tools.FindByIdAsync(cmd.ToolId, owner, ct);
         if (tool is null) return Result.Failure<McpInvocationResult>(Error.NotFound("Tool"));
         if (!tool.Enabled) return Result.Failure<McpInvocationResult>(Error.Validation("Tool is disabled."));
 
-        var sig = await signatures.FindByIdAsync(tool.SignatureId, me.UserId.Value, ct);
-        if (sig is null) return Result.Failure<McpInvocationResult>(Error.NotFound("Signature"));
-        if (sig.Functions.Count == 0)
-            return Result.Failure<McpInvocationResult>(Error.Validation(
-                "Signature has no function catalogue. Generate one first."));
-
-        var effectiveSigs = await effective.ResolveAsync(sig.Id, me.UserId.Value, ct);
-        var deps = effectiveSigs?.Where(s => s.Id != sig.Id).ToList();
+        RunScope? scope = tool.WorkspaceId is { } wsId
+            ? await scopes.ForWorkspaceAsync(wsId, owner, ct)
+            : await scopes.ForSignatureAsync(tool.SignatureId!.Value, owner, ct);
+        if (scope is null)
+            return Result.Failure<McpInvocationResult>(Error.NotFound(tool.WorkspaceId is null ? "Signature" : "Workspace"));
+        if (!scope.HasActions)
+            return Result.Failure<McpInvocationResult>(Error.Validation(tool.WorkspaceId is null
+                ? "Signature has no function catalogue. Generate one first."
+                : "No signature in this workspace has action functions yet."));
 
         // Caller's prompt wins; the tool's default is the fallback.
         var prompt = !string.IsNullOrWhiteSpace(cmd.Prompt)
@@ -292,7 +323,9 @@ public class InvokeMcpToolHandler(
 
         // Materialise the Generation row up front so the run is visible on
         // the Runs page even if the pipeline fails mid-way.
-        var gen = Generation.Create(me.UserId.Value, sig.Id, prompt);
+        var gen = tool.WorkspaceId is { } ws
+            ? Generation.CreateForWorkspace(owner, ws, prompt)
+            : Generation.Create(owner, tool.SignatureId!.Value, prompt);
         LlmUsageContext.SetSubject(LlmUsageKinds.Mcp, gen.Id, $"MCP {tool.Name}: " + (prompt.Length > 100 ? prompt[..100] + "…" : prompt));
         gen.AttributeToMcp(tool.Id);
         gen.MarkGenerating();
@@ -301,28 +334,51 @@ public class InvokeMcpToolHandler(
 
         try
         {
+            var target = await CdpTargetResolver.ResolveAsync(userSettings, owner, ct);
+            var tokens = 0;
+
+            // 0 — Workspace: pick the sections the request needs.
+            if (scope.Kind == RunScopeKind.Workspace)
+            {
+                var page = await WorkspaceRunSteps.CurrentPageAsync(cdp, target, ct);
+                var pick = await selector.SelectAsync(scope, prompt, page?.Url, page?.Title, ct);
+                tokens += pick.TokensUsed;
+                scope = scope.NarrowForPlanning(pick.Namespaces);
+                gen.RecordScope(scope.ToStoredJson(pick.Reasoning));
+                if (pick.Namespaces.Count == 0)
+                {
+                    var why = string.IsNullOrWhiteSpace(pick.Reasoning)
+                        ? "Nothing in this workspace can do this request." : pick.Reasoning!;
+                    gen.RecordPlan(GenerationMapper.SerializePlan(new Plan(pick.Reasoning, Array.Empty<PlanStep>())));
+                    gen.MarkDeclined(why, tokens);
+                    await uow.SaveChangesAsync(ct);
+                    return Result.Success(new McpInvocationResult(gen.Id, true, "Declined", null, why, why));
+                }
+                await uow.SaveChangesAsync(ct);
+            }
+
             // 1 — Gather state.
-            var target = await CdpTargetResolver.ResolveAsync(userSettings, me.UserId.Value, ct);
-            var state = await gatherer.GatherAsync(sig, deps, target, ct);
+            var state = await gatherer.GatherAsync(scope, target, ct);
             gen.RecordGatheredState(GenerationMapper.SerializeGatheredState(state));
             await uow.SaveChangesAsync(ct);
 
             // 2 — Ask the planner.
-            var planResult = await planner.GeneratePlanAsync(sig, deps, state, prompt, ct);
+            var planResult = await planner.GeneratePlanAsync(scope, state, prompt, ct);
+            tokens += planResult.TokensUsed;
             gen.RecordPlan(GenerationMapper.SerializePlan(planResult.Plan));
             if (planResult.Plan.NothingToDo is { } nothing)
             {
-                gen.MarkDeclined(nothing, planResult.TokensUsed);
+                gen.MarkDeclined(nothing, tokens);
                 await uow.SaveChangesAsync(ct);
                 return Result.Success(new McpInvocationResult(gen.Id, true, "Declined", null, nothing, nothing));
             }
-            gen.MarkReady(planResult.TokensUsed);
+            gen.MarkReady(tokens);
             await uow.SaveChangesAsync(ct);
 
             // 3 — Execute. Synchronous by design (MCP is request/response).
             gen.MarkExecutionStarted();
             await uow.SaveChangesAsync(ct);
-            var envelope = await interpreter.ExecuteAsync(gen.Id, sig, deps, planResult.Plan, state, target, ct);
+            var envelope = await interpreter.ExecuteAsync(gen.Id, scope, planResult.Plan, state, target, ct);
 
             var envelopeJson = GenerationMapper.SerializeEnvelope(envelope);
             gen.RecordExecutionEnvelope(envelopeJson);
@@ -386,19 +442,24 @@ public record McpToolDescriptor(
     string DisplayName,
     string Description,
     string DefaultPrompt,
-    string SignatureName,
-    /// The backing signature's ACTION functions, serialised for the tool
-    /// description. This is the vocabulary the planner actually understands —
+    /// The name of the signature or workspace the tool runs.
+    string TargetName,
+    /// The ACTION functions the tool can use, serialised for the tool
+    /// description. For a workspace, the workspace tree with each section's
+    /// actions. This is the vocabulary the planner actually understands —
     /// see the handler.
     string CatalogueJson,
-    /// True when the signature has no catalogue yet: the tool is listed but
-    /// any call will fail, and the description says so rather than letting an
-    /// agent discover it the hard way.
-    bool CatalogueEmpty);
+    /// True when there is no action yet: the tool is listed but any call will
+    /// fail, and the description says so rather than letting an agent
+    /// discover it the hard way.
+    bool CatalogueEmpty,
+    /// True when the tool runs a workspace (several sections) rather than one component.
+    bool IsWorkspace = false);
 
 public class ListMcpToolDescriptorsHandler(
     IMcpToolRepository tools,
     ISignatureRepository signatures,
+    RunScopeLoader scopes,
     ICurrentUser me) : IRequestHandler<ListMcpToolDescriptorsQuery, Result<IReadOnlyList<McpToolDescriptor>>>
 {
     public async Task<Result<IReadOnlyList<McpToolDescriptor>>> Handle(ListMcpToolDescriptorsQuery _, CancellationToken ct)
@@ -411,7 +472,16 @@ public class ListMcpToolDescriptorsHandler(
         var descriptors = new List<McpToolDescriptor>(enabled.Count);
         foreach (var t in enabled)
         {
-            if (!byId.TryGetValue(t.SignatureId, out var sig)) continue;
+            if (t.WorkspaceId is { } wsId)
+            {
+                var scope = await scopes.ForWorkspaceAsync(wsId, me.UserId.Value, ct);
+                if (scope is null) continue;
+                descriptors.Add(new McpToolDescriptor(
+                    t.Id, t.Name, t.DisplayName, t.Description, t.DefaultPrompt,
+                    scope.Name, WorkspaceCatalogueJson(scope), !scope.HasActions, IsWorkspace: true));
+                continue;
+            }
+            if (t.SignatureId is not { } sigId || !byId.TryGetValue(sigId, out var sig)) continue;
 
             // Advertise the ACTION CATALOGUE, not the element list.
             //
@@ -451,6 +521,43 @@ public class ListMcpToolDescriptorsHandler(
                 t.DefaultPrompt, sig.Name, ctx, actions.Count == 0));
         }
         return Result.Success<IReadOnlyList<McpToolDescriptor>>(descriptors);
+    }
+
+    /// <summary>
+    /// A workspace as the calling agent sees it: each section with its
+    /// description and what its components can do (action names and
+    /// descriptions, parameter names only, to keep the tool description short).
+    /// </summary>
+    internal static string WorkspaceCatalogueJson(RunScope scope)
+    {
+        object Sig(ScopedSignature s) => new
+        {
+            component = s.Signature.Name,
+            whatItIs = string.IsNullOrWhiteSpace(s.Signature.HumanDescription) ? null : s.Signature.HumanDescription,
+            actions = s.Signature.Functions.Where(f => f.Kind == FunctionKind.Action).OrderBy(f => f.Order)
+                .Select(f => new { name = f.Name, description = f.Description, takes = ParamNames(f.ParametersJsonSchema) }),
+        };
+        object Ws(ScopeWorkspace w) => new
+        {
+            section = w.Name,
+            whatItIs = string.IsNullOrWhiteSpace(w.Description) ? null : w.Description,
+            components = scope.Signatures.Where(s => s.WorkspaceId == w.Id).Select(Sig),
+            sections = scope.Workspaces.Where(c => c.ParentId == w.Id).Select(Ws),
+        };
+        var top = scope.Workspaces.First(w => w.Id == scope.TargetId);
+        return JsonSerializer.Serialize(Ws(top), new JsonSerializerOptions
+        {
+            WriteIndented = false,
+            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+        });
+    }
+
+    private static IReadOnlyList<string> ParamNames(string schema)
+    {
+        if (McpJson.TryParseJson(schema) is not { } el || el.ValueKind != JsonValueKind.Object
+            || !el.TryGetProperty("properties", out var props) || props.ValueKind != JsonValueKind.Object)
+            return Array.Empty<string>();
+        return props.EnumerateObject().Select(p => p.Name).ToList();
     }
 }
 

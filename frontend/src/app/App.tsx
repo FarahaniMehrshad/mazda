@@ -18,6 +18,7 @@ import { LearnPage } from "@/features/recordings/LearnPage";
 import { ValidationPage } from "@/features/validation/ValidationPage";
 import { TracePage } from "@/features/traces/TracePage";
 import { RunPage } from "@/features/generation/RunPage";
+import { WorkspacePage } from "@/features/workspaces/WorkspacePage";
 import { RunsPage } from "@/features/generation/RunsPage";
 import { McpServerPage } from "@/features/mcp/McpServerPage";
 import { SettingsPage } from "@/features/settings/SettingsPage";
@@ -59,6 +60,9 @@ export function App() {
             accordingly.
           */}
           <Route path="/signatures/:sigId/run" element={<RequireAuth><RunPage /></RequireAuth>} />
+          {/* Workspaces: folders of signatures; a workspace run uses every signature beneath it. */}
+          <Route path="/workspaces/:id" element={<RequireAuth><WorkspacePage /></RequireAuth>} />
+          <Route path="/workspaces/:wsId/run" element={<RequireAuth><RunPage /></RequireAuth>} />
           <Route path="/runs/:id" element={<RequireAuth><RunPage /></RequireAuth>} />
           <Route path="/runs" element={<RequireAuth><RunsPage /></RequireAuth>} />
           <Route path="/mcp" element={<RequireAuth><McpServerPage /></RequireAuth>} />

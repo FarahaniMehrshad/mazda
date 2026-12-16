@@ -21,7 +21,20 @@ export interface StartAutoLearnInput {
  * the author picks, one section (area + intent) at a time. Each section is its
  * own small recording, analyzed on its own.
  */
+/** A function another signature of the app already has, which learning reuses. */
+export interface UsableFunctionDto {
+  /** The name the explorer calls it by, like "Orders.AddOrder". */
+  name: string;
+  kind: "State" | "Action";
+  description: string;
+  signature: string;
+  /** Its workspace path, like "Tart › کارت‌ها". */
+  path: string;
+}
+
 export const autolearnApi = {
+  usableFunctions: (sigId: string) =>
+    api.get<UsableFunctionDto[]>(`/api/signatures/${sigId}/usable-functions`),
   list: (sigId: string) =>
     api.get<AutoLearnRunDto[]>(`/api/signatures/${sigId}/autolearn`),
   start: (sigId: string, body: StartAutoLearnInput) =>
@@ -57,6 +70,16 @@ function useSetRun(sigId: string | undefined) {
         : [run, ...xs];
     });
   };
+}
+
+/** The functions learning this signature may reuse (other signatures of its app), nearest first. */
+export function useUsableFunctions(sigId: string | undefined) {
+  return useQuery({
+    queryKey: ["usable-functions", sigId],
+    queryFn: () => autolearnApi.usableFunctions(sigId!),
+    enabled: !!sigId,
+    staleTime: 30_000,
+  });
 }
 
 export function useStartAutoLearn(sigId: string | undefined) {

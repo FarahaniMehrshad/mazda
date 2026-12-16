@@ -18,26 +18,23 @@ namespace Mazda.Infrastructure.Runner;
 public sealed class StateGatherer(IScriptRunner runner) : IStateGatherer
 {
     public async Task<GatheredState> GatherAsync(
-        Signature signature,
-        IReadOnlyList<Signature>? dependencies,
+        RunScope scope,
         CdpTarget target,
         CancellationToken ct = default)
     {
         // Fast path: no state functions anywhere → empty snapshot. Nothing
         // to spawn Playwright for; skip the whole runner round-trip.
-        var hasAnyStateFn =
-            signature.Functions.Any(f => f.Kind == FunctionKind.State)
-            || (dependencies?.Any(d => d.Functions.Any(f => f.Kind == FunctionKind.State)) ?? false);
+        var hasAnyStateFn = scope.Functions.Any(f => f.Function.Kind == FunctionKind.State);
 
         if (!hasAnyStateFn)
         {
             return new GatheredState(
-                SignatureLabel: Label(signature),
+                SignatureLabel: scope.Label,
                 CapturedAt: DateTime.UtcNow,
                 StateJson: "{}");
         }
 
-        var harness = FunctionHarnessBuilder.BuildGatherHarness(signature, dependencies, target);
+        var harness = FunctionHarnessBuilder.BuildGatherHarness(scope, target);
 
         RunnerCompletion completion;
         try
@@ -94,13 +91,8 @@ public sealed class StateGatherer(IScriptRunner runner) : IStateGatherer
         }
 
         return new GatheredState(
-            SignatureLabel: Label(signature),
+            SignatureLabel: scope.Label,
             CapturedAt: DateTime.UtcNow,
             StateJson: stateJson);
     }
-
-    private static string Label(Signature s)
-        => string.IsNullOrWhiteSpace(s.Version)
-            ? s.Name
-            : $"{s.Name}@{s.Version}";
 }

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Shop back office (workspace demo)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root { --bg: #f6f6f8; --fg: #1d1d24; --muted: #6b6b78; --card: #fff; --line: #e2e2ea; --accent: #c2410c; }
+    body.dark { --bg: #17161c; --fg: #ececf2; --muted: #9a9aa8; --card: #22212a; --line: #34333e; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 14px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--fg); display: flex; min-height: 100vh; }
+    nav { width: 200px; background: var(--card); border-right: 1px solid var(--line); padding: 16px 10px; }
+    nav h1 { font-size: 15px; margin: 0 8px 16px; }
+    nav a { display: block; padding: 8px 10px; border-radius: 6px; color: var(--fg); text-decoration: none; }
+    nav a.active { background: var(--accent); color: #fff; }
+    main { flex: 1; padding: 24px 32px; }
+    h2 { margin: 0 0 16px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input, select, button { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); }
+    button { cursor: pointer; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+    .muted { color: var(--muted); }
+    .error { color: #b91c1c; }
+    .toast { position: fixed; right: 20px; bottom: 20px; background: var(--fg); color: var(--bg); padding: 10px 14px; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <nav data-testid="sidebar">
+    <h1 data-testid="store-name">Shop</h1>
+    <a href="#/customers" data-testid="nav-customers">Customers</a>
+    <a href="#/orders" data-testid="nav-orders">Orders</a>
+    <a href="#/products" data-testid="nav-products">Products</a>
+    <a href="#/settings" data-testid="nav-settings">Settings</a>
+  </nav>
+  <main id="view" data-testid="view"></main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

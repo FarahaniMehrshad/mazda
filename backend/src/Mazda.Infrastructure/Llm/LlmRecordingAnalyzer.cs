@@ -37,6 +37,11 @@ public class LlmRecordingAnalyzer(ILlmGateway llm) : IRecordingAnalyzer
                       session's flow — but the episodes are the truth: if the
                       intent and what was recorded disagree, say so in that
                       session's `understanding` and follow the episodes.
+                      An intent that says "Started from what Mazda's existing
+                      functions did" names steps that ran BEFORE the recording,
+                      through functions Mazda already has: the page starts in
+                      that state. Do not look for those steps, propose them as a
+                      flow, or say they are missing.
               label   a display name; usually a timestamp — ignore it unless it
                       reads like a description.
             An episode is one user action
@@ -82,8 +87,20 @@ public class LlmRecordingAnalyzer(ILlmGateway llm) : IRecordingAnalyzer
                                        field, from, to } (field = text | checked |
                                        value | present | data-*)
                           disappeared, changed (attribute flips), text (text changes)
+                          more         how many entries each list above has
+                                       beyond the ones shown
               network     requests the action triggered (method, templated path, status)
               urlBefore / urlAfter, settleMs, count (repeated N times)
+              brief       true = MAZDA shortened this episode to fit: the
+                          target keeps its selectors and list place, and
+                          `effectCounts` ({appeared: 2, changed: 9, …}) replaces
+                          `effects`. Mostly repeats of an action shown in full
+                          earlier; the page did the same kind of thing again.
+            A recording's `omittedEpisodes` (with `episodesTruncated`) = MAZDA
+            left out that many of its LAST actions to fit the input. The user
+            did them; the recording did NOT stop or break there. Never say the
+            recording stopped, was cut or ended early; say how many of the last
+            actions you could not see, if it matters.
 
         """ + SignatureRules.TypeVocabulary + "\n" + SignatureRules.ListRules + "\n" +
         SignatureRules.InformationalRules + "\n" + SignatureRules.LogicRules + """
