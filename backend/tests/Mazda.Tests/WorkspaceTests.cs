@@ -156,6 +156,23 @@ public class WorkspaceTests
     }
 
     [Fact]
+    public void Picking_only_sections_that_read_plans_with_the_whole_workspace()
+    {
+        var t = new Tree();
+        var report = Sig("Report", t.Sales, "GetTotals");
+        var scope = WorkspaceScopeResolver.Build(
+            WorkspaceTree.Subtree(t.All, t.Shop.Id), t.InTree.Append(report).ToList(),
+            new Dictionary<Guid, IReadOnlyList<Signature>> { [t.Orders.Id] = new[] { t.Toast } });
+
+        var readOnly = scope.NarrowForPlanning(new[] { "Report" });
+        Assert.True(readOnly.HasActions);
+        Assert.Equal(scope.Signatures.Count, readOnly.Signatures.Count);
+
+        var withActions = scope.NarrowForPlanning(new[] { "Report", "Orders" });
+        Assert.Equal(new[] { "Orders", "Report", "Toast" }, withActions.Signatures.Select(s => s.Namespace).OrderBy(n => n));
+    }
+
+    [Fact]
     public void Narrowing_keeps_the_picked_signatures_and_what_they_embed()
     {
         var scope = new Tree().Scope().Narrow(new[] { "Orders" });
@@ -211,6 +228,27 @@ public class WorkspaceTests
         Assert.Equal(RunScopeKind.Workspace, scope!.Kind);
         Assert.Equal(new[] { "Orders.AddOrder", "Toast.Dismiss" }, scope.Functions.Select(f => f.QualifiedName));
         Assert.Equal("Orders does it.", RunScope.ParseStored(gen.ScopeJson)!.Reasoning);
+    }
+
+    [Fact]
+    public async Task A_run_planned_with_a_signature_deleted_since_is_not_executed()
+    {
+        var t = new Tree();
+        var gen = Generation.CreateForWorkspace(Owner, t.Shop.Id, "add an order");
+        gen.RecordScope(t.Scope().Narrow(new[] { "Customers", "Orders" }).ToStoredJson("Both."));
+
+        // Orders (and the Toast it embeds) were deleted after planning.
+        var sigs = Fake.Of<ISignatureRepository>((m, a) => m.Name switch
+        {
+            nameof(ISignatureRepository.FindManyByIdsAsync) => Task.FromResult<IReadOnlyList<Signature>>(
+                new[] { t.Customers }.Where(s => ((IReadOnlyCollection<Guid>)a![0]!).Contains(s.Id)).ToList()),
+            _ => throw new NotSupportedException(m.Name),
+        });
+        var none = Fake.Of<IEffectiveSignatureResolver>((m, a) => throw new NotSupportedException(m.Name));
+        var ws = Fake.Of<IWorkspaceRepository>((m, a) => throw new NotSupportedException(m.Name));
+        var loader = new RunScopeLoader(sigs, none, new WorkspaceScopeResolver(ws, sigs, none));
+
+        Assert.Null(await loader.ForGenerationAsync(gen));
     }
 
     // ── Planner and harness on a workspace scope ─────────────────────

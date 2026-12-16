@@ -238,8 +238,11 @@ public class AutoLearnTests
             if (cur is not null) await CloseAsync(AutoLearnSectionOutcome.CutShort, null, null, why, ct);
             Log.Add($"outside {why}");
             try { return await work(ct); }
-            finally { if (cur is not null) Open(cur.Area, cur.Intent, cur.Part + 1); }
+            finally { if (cur is not null && !ReopenFails) Open(cur.Area, cur.Intent, cur.Part + 1); }
         }
+
+        /// <summary>The next part cannot be opened after the work (the real recorder then leaves the section closed).</summary>
+        public bool ReopenFails;
 
         public void NoteSetup(string line) => Log.Add($"setup {line}");
 
@@ -826,6 +829,20 @@ public class AutoLearnTests
             "setup Orders.AddOrder({})",
             "open Order page: Change an order's status #2",
         }, k.Sections.Log);
+    }
+
+    [Fact]
+    public async Task A_section_that_cannot_go_on_still_reports_what_the_function_did()
+    {
+        var (k, tester) = await WithFunctions();
+        k.Sections.ReopenFails = true;
+        await k.Begin("Order page", "Change an order's status");
+        var r = await k.Call("use_function", Use("AddOrder"));
+
+        Assert.False(r.IsError, r.Text);
+        Assert.Single(tester.Runs);
+        Assert.Contains("begin a new one", r.Text);
+        Assert.Null(k.Sections.Current);
     }
 
     [Fact]

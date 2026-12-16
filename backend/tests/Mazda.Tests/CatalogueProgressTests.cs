@@ -82,14 +82,32 @@ public class CatalogueProgressTests
     {
         var builds = new CatalogueBuilds();
         var (owner, sig) = (Guid.NewGuid(), Guid.NewGuid());
-        builds.Start(owner, sig).Begin("gather", "Gathering what Mazda learned");
+        var mine = builds.Start(owner, sig);
+        mine.Begin("gather", "Gathering what Mazda learned");
 
-        builds.EndIfOpen(owner, sig);
+        CatalogueBuilds.EndIfOpen(mine);
 
         var step = Assert.Single(builds.StepsOf(owner, sig)!);
         Assert.True(step.Failed);
         Assert.NotNull(step.EndedAt);
         Assert.Contains("stopped before it finished", step.Detail);
+    }
+
+    [Fact]
+    public void An_earlier_build_ending_leaves_a_newer_one_running()
+    {
+        var builds = new CatalogueBuilds();
+        var (owner, sig) = (Guid.NewGuid(), Guid.NewGuid());
+        var first = builds.Start(owner, sig);
+        first.Begin("gather", "Gathering what Mazda learned");
+        builds.Start(owner, sig).Begin("gather", "Gathering what Mazda learned", "second");
+
+        CatalogueBuilds.EndIfOpen(first);
+
+        var step = Assert.Single(builds.StepsOf(owner, sig)!);
+        Assert.False(step.Failed);
+        Assert.Null(step.EndedAt);
+        Assert.Equal("second", step.Detail);
     }
 
     [Fact]

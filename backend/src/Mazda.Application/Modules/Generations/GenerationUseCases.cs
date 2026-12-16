@@ -255,7 +255,7 @@ public class PlanRunHandler(
                     pick = await selector.SelectAsync(scope, cmd.Prompt, page?.Url, page?.Title, ct);
                 }
                 tokens += pick.TokensUsed;
-                scope = scope.Narrow(pick.Namespaces);
+                scope = scope.NarrowForPlanning(pick.Namespaces);
                 gen.RecordScope(scope.ToStoredJson(pick.Reasoning));
                 if (pick.Namespaces.Count == 0)
                 {
@@ -401,7 +401,7 @@ public class ExecuteRunHandler(
         if (runScope is null)
             return Result.Failure<GenerationDto>(gen.WorkspaceId is null
                 ? Error.NotFound("Signature")
-                : Error.Validation("This workspace run has no stored sections. Plan it again."));
+                : Error.Validation("A section this workspace run was planned with is gone (or none was stored). Plan it again."));
 
         // Deserialize the persisted artefacts once up front, so a corrupt
         // blob fails cleanly here (400) rather than crashing the background

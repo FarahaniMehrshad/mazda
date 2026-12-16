@@ -35,7 +35,10 @@ public class AutoPilotTests
     private sealed record Kit(AutoPilotLearning Learning, List<IEnumerable<SignatureElement>> Replaced);
 
     /// <summary>A learner over one signature and its recordings, with in-memory repositories.</summary>
-    private static Kit Learner(Signature sig, params RecordingSession[] recs)
+    private static Kit Learner(Signature sig, params RecordingSession[] recs) => Learner(sig, null, recs);
+
+    /// <param name="stopWith">Thrown by any other recording-repository call (e.g. a cancellation mid-analysis).</param>
+    private static Kit Learner(Signature sig, Exception? stopWith, params RecordingSession[] recs)
     {
         var replaced = new List<IEnumerable<SignatureElement>>();
         var services = new ServiceCollection();
@@ -43,7 +46,7 @@ public class AutoPilotTests
         {
             nameof(IRecordingRepository.FindByIdUnscopedAsync) => Task.FromResult(recs.FirstOrDefault(r => r.Id == (Guid)a![0]!)),
             nameof(IRecordingRepository.FindByIdAsync) => Task.FromResult(recs.FirstOrDefault(r => r.Id == (Guid)a![0]! && r.OwnerId == (Guid)a[1]!)),
-            _ => throw new NotSupportedException(m.Name),
+            _ => throw stopWith ?? new NotSupportedException(m.Name),
         }));
         services.AddScoped(_ => Fake.Of<ISignatureRepository>((m, a) => m.Name switch
         {
@@ -180,6 +183,20 @@ public class AutoPilotTests
         Assert.Empty(kit.Replaced);
         var failedStep = Assert.Single(kit.Learning.StepsOf(rec.Id)!, s => s.Failed);
         Assert.Equal("add", failedStep.Key);
+    }
+
+    [Fact]
+    public async Task A_learning_that_is_stopped_leaves_no_steps_running()
+    {
+        var sig = Sig(SignatureModes.AutoPilot);
+        var rec = Completed(sig);    // not analyzed yet: the analysis is where it stops
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        var kit = Learner(sig, new OperationCanceledException(stop.Token), rec);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => kit.Learning.LearnAsync(rec.Id, stop.Token));
+        Assert.Null(kit.Learning.StepsOf(rec.Id));
+        Assert.True(string.IsNullOrEmpty(rec.LearnError));   // a stop is not a failure to show
     }
 
     [Fact]

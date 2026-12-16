@@ -85,6 +85,17 @@ public sealed record RunScope(
         return this with { Signatures = keep };
     }
 
+    /// <summary>
+    /// <see cref="Narrow"/>, unless what is left has no action function: sections
+    /// that only read the page cannot make a plan, so the planner then gets the
+    /// whole workspace and decides (it may well find nothing to do).
+    /// </summary>
+    public RunScope NarrowForPlanning(IReadOnlyCollection<string> namespaces)
+    {
+        var narrowed = Narrow(namespaces);
+        return narrowed.HasActions || !HasActions ? narrowed : this;
+    }
+
     /// <summary>The names of the workspaces from the scope's root down to <paramref name="workspaceId"/>.</summary>
     public IReadOnlyList<string> PathOf(Guid? workspaceId)
     {

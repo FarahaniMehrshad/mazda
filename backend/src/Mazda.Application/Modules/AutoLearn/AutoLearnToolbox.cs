@@ -421,9 +421,9 @@ public sealed class AutoLearnToolbox(AutoLearnLive live, IExecutionRegistry feed
             if (outcome.Ok) run.Ledger.Used(usable.QualifiedName);
             Ran(run, usable, argsJson, outcome.Ok, outcome.DurationMs, outcome.Ok ? null : outcome.ErrorMessage, outcome.ReturnedJson);
             var text = Validation.ValidationToolbox.RunText(fn, argsJson, outcome, before, after.Snapshot, null, usable.QualifiedName);
-            var note = sections.Current is { } part && wasOpen is not null
-                ? $"Not recorded: the section goes on recording as part {part.Part}."
-                : "Not recorded.";
+            var note = wasOpen is null ? "Not recorded."
+                : sections.Current is { } part ? $"Not recorded: the section goes on recording as part {part.Part}."
+                : "Not recorded. The section could not go on recording afterwards: begin a new one.";
             return new ToolReply(text + "\n\n" + note, !outcome.Ok);
         }
         finally { call.Gate.Release(); }

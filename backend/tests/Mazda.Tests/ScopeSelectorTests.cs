@@ -29,6 +29,24 @@ public class ScopeSelectorTests
     }
 
     [Fact]
+    public void Picked_sections_match_any_case_and_unique_signature_names()
+    {
+        var valid = new[] { ("Orders", "Orders"), ("Sales_Table", "Table"), ("Shop_Table", "Table"), ("OrdersTable", "Orders Table") };
+
+        var (picked, why) = LlmScopeSelector.Parse("""{"reasoning":"r","signatures":["orders","Orders Table","Table"]}""", valid);
+        Assert.Equal(new[] { "Orders", "OrdersTable" }, picked);   // "Table" is two signatures' name: not guessed
+        Assert.Equal("r", why);
+
+        var (none, reason) = LlmScopeSelector.Parse("""{"reasoning":"Use the Invoices section","signatures":["Invoices"]}""", valid);
+        Assert.Empty(none);
+        Assert.Contains("does not have (Invoices)", reason);
+
+        var (declined, own) = LlmScopeSelector.Parse("""{"reasoning":"Nothing here sends invoices.","signatures":[]}""", valid);
+        Assert.Empty(declined);
+        Assert.Equal("Nothing here sends invoices.", own);
+    }
+
+    [Fact]
     public async Task A_small_workspace_uses_every_signature_without_an_llm_call()
     {
         var chat = new ScriptedChat();

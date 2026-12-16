@@ -520,8 +520,18 @@ public sealed class SectionRecorder(
             {
                 if (cur is not null)
                 {
-                    var next = await OpenCoreAsync(cur.Area, cur.Intent, cur.Part + 1, ct);
-                    AutoLearnFeed.Write(feed, run.Id, "rollover", new { from = cur.SectionId, to = next.SectionId, reason = why, part = next.Part });
+                    // The work already ran and may have changed the page: a part that cannot
+                    // be reopened must not turn its result into a failure (the agent would
+                    // redo it). The section stays closed; the caller sees none is open.
+                    try
+                    {
+                        var next = await OpenCoreAsync(cur.Area, cur.Intent, cur.Part + 1, ct);
+                        AutoLearnFeed.Write(feed, run.Id, "rollover", new { from = cur.SectionId, to = next.SectionId, reason = why, part = next.Part });
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        AutoLearnFeed.Write(feed, run.Id, "limit", new { message = $"The section could not go on recording after it was split to {why}: {ex.Message}" });
+                    }
                 }
             }
         }

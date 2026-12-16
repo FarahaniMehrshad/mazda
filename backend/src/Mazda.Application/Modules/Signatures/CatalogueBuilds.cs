@@ -27,11 +27,15 @@ public sealed class CatalogueBuilds
         return p;
     }
 
-    /// <summary>Marks a build that ended without finishing (an error, a dropped request) as failed.</summary>
-    public void EndIfOpen(Guid owner, Guid signatureId)
+    /// <summary>
+    /// Marks this build as failed if it ended without finishing (an error, a
+    /// dropped request). Only <paramref name="mine"/>: a newer build of the
+    /// same signature may hold the entry by now and is still running.
+    /// </summary>
+    public static void EndIfOpen(StepProgress? mine)
     {
-        if (_builds.TryGetValue((owner, signatureId), out var p) && p.FinishedAt is null)
-            p.Finish(false, "The build stopped before it finished. Build again.");
+        if (mine is { FinishedAt: null })
+            mine.Finish(false, "The build stopped before it finished. Build again.");
     }
 
     public IReadOnlyList<ProgressStepDto>? StepsOf(Guid owner, Guid signatureId)

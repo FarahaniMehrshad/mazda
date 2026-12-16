@@ -99,7 +99,13 @@ public sealed class AutoPilotLearning(IServiceScopeFactory scopes)
             await SaveErrorAsync(recordingId, reason);
             return false;
         }
-        finally { _busy.TryRemove(recordingId, out _); }
+        finally
+        {
+            // Stopped (cancelled) before it finished: its steps would show as running for good.
+            if (progress.FinishedAt is null)
+                _progress.TryRemove(new KeyValuePair<Guid, StepProgress>(recordingId, progress));
+            _busy.TryRemove(recordingId, out _);
+        }
     }
 
     private async Task<bool> LearnLockedAsync(Guid recordingId, StepProgress progress, CancellationToken ct)

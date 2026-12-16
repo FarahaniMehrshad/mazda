@@ -167,8 +167,11 @@ public class GenerateFunctionCatalogueHandler(
                 Error.Validation("Not authenticated."));
         // However it ends (an error, a dropped request), the page must not show it running.
         try { return await BuildAsync(cmd, ct); }
-        finally { builds.EndIfOpen(me.UserId.Value, cmd.SignatureId); }
+        finally { CatalogueBuilds.EndIfOpen(_progress); }
     }
+
+    /// <summary>This request's build progress, once it started; the handler is per request.</summary>
+    private StepProgress? _progress;
 
     private async Task<Result<IReadOnlyList<SignatureFunctionDto>>> BuildAsync(
         GenerateFunctionCatalogueCommand cmd, CancellationToken ct)
@@ -190,7 +193,7 @@ public class GenerateFunctionCatalogueHandler(
         // Recorded episodes are behavioural grounding: what actually appeared
         // after each action and which requests fired. Newest first, capped so
         // a pile of long sessions can't blow the context window.
-        var progress = builds.Start(me.UserId!.Value, sig.Id);
+        var progress = _progress = builds.Start(me.UserId!.Value, sig.Id);
         var grounding = await recordings.ListGroundingEpisodesAsync(sig.Id, ct);
         var recordedEpisodes = RecordingGrounding.Compose(grounding);
         // What other signatures of the app already do: the catalogue must not do it again.

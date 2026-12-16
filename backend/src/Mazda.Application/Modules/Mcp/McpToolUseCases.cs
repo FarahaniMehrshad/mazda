@@ -343,7 +343,7 @@ public class InvokeMcpToolHandler(
                 var page = await WorkspaceRunSteps.CurrentPageAsync(cdp, target, ct);
                 var pick = await selector.SelectAsync(scope, prompt, page?.Url, page?.Title, ct);
                 tokens += pick.TokensUsed;
-                scope = scope.Narrow(pick.Namespaces);
+                scope = scope.NarrowForPlanning(pick.Namespaces);
                 gen.RecordScope(scope.ToStoredJson(pick.Reasoning));
                 if (pick.Namespaces.Count == 0)
                 {

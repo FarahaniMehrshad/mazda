@@ -69,15 +69,19 @@ public class LlmScopeSelector(ILlmGateway llm) : IScopeSelector
             new ChatCompletionOptions { ResponseFormat = ChatResponseFormat.CreateJsonObjectFormat() },
             ct);
         var raw = LlmComponentAnalyzer.StripCodeFences(completion.TextOr("{}"));
-        var (picked, reasoning) = Parse(raw, all);
+        var (picked, reasoning) = Parse(raw, scope.Signatures.Select(s => (s.Namespace, s.Signature.Name)).ToList());
         return new ScopeSelection(picked, reasoning, completion.Tokens);
     }
 
     /// <summary>
-    /// Read the picker's answer. Namespaces not in the scope are dropped, and
-    /// the scope's order is kept. Unreadable output throws, like the planner's.
+    /// Read the picker's answer, in the scope's order. An entry matches a
+    /// namespace in any case, or a signature's name when only one signature
+    /// has it. When it named sections but none matched, the reasoning (which
+    /// argued for them) is replaced by a reason that says so. Unreadable
+    /// output throws, like the planner's.
     /// </summary>
-    internal static (IReadOnlyList<string> Picked, string? Reasoning) Parse(string raw, IReadOnlyList<string> valid)
+    internal static (IReadOnlyList<string> Picked, string? Reasoning) Parse(
+        string raw, IReadOnlyList<(string Namespace, string Name)> valid)
     {
         JsonDocument doc;
         try { doc = JsonDocument.Parse(raw); }
@@ -93,12 +97,19 @@ public class LlmScopeSelector(ILlmGateway llm) : IScopeSelector
                 throw new InvalidOperationException("The section picker returned JSON that isn't an object.");
             var reasoning = root.TryGetProperty("reasoning", out var r) && r.ValueKind == JsonValueKind.String
                 ? r.GetString() : null;
-            var wanted = new HashSet<string>(StringComparer.Ordinal);
+            var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (root.TryGetProperty("signatures", out var arr) && arr.ValueKind == JsonValueKind.Array)
                 foreach (var e in arr.EnumerateArray())
-                    if (e.ValueKind == JsonValueKind.String && e.GetString() is { } ns)
-                        wanted.Add(ns.Trim().Trim('[', ']'));
-            return (valid.Where(wanted.Contains).ToList(), reasoning);
+                    if (e.ValueKind == JsonValueKind.String && e.GetString() is { } ns && ns.Trim().Trim('[', ']').Trim() is { Length: > 0 } w)
+                        wanted.Add(w);
+            var uniqueNames = valid.GroupBy(v => v.Name.Trim(), StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var picked = valid
+                .Where(v => wanted.Contains(v.Namespace) || (uniqueNames.Contains(v.Name.Trim()) && wanted.Contains(v.Name.Trim())))
+                .Select(v => v.Namespace).ToList();
+            if (picked.Count == 0 && wanted.Count > 0)
+                reasoning = $"The section picker named sections this workspace does not have ({string.Join(", ", wanted)}). Try again, or run the signature itself.";
+            return (picked, reasoning);
         }
     }
 

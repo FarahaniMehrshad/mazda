@@ -181,7 +181,9 @@ public sealed class RunScopeLoader(
     /// <summary>
     /// The scope a planned run executes with. A workspace run uses what it
     /// stored at planning time: the same signatures under the same names, so
-    /// a rename in between cannot break a call. Null when the run's target is gone.
+    /// a rename in between cannot break a call. Null when the run's target is gone,
+    /// or when a signature it planned with was deleted since: its steps would fail
+    /// partway, after earlier steps already changed the page, so it must be planned again.
     /// </summary>
     public async Task<RunScope?> ForGenerationAsync(Generation gen, CancellationToken ct = default)
     {
@@ -191,8 +193,8 @@ public sealed class RunScopeLoader(
         if (stored is null) return null;
         var loaded = (await signatures.FindManyByIdsAsync(stored.Signatures.Select(s => s.Id).ToList(), gen.OwnerId, ct))
             .ToDictionary(s => s.Id);
+        if (stored.Signatures.Any(s => !loaded.ContainsKey(s.Id))) return null;
         var scoped = stored.Signatures
-            .Where(s => loaded.ContainsKey(s.Id))
             .Select(s => new ScopedSignature(loaded[s.Id], s.Namespace, s.WorkspaceId, s.UsedBy ?? Array.Empty<Guid>()))
             .ToList();
         var ws = stored.Workspaces.Select(w => new ScopeWorkspace(w.Id, w.Name, "", w.ParentId)).ToList();
